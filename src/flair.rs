@@ -208,7 +208,7 @@ fn get_period(frequency: &Freq) -> usize {
 
 fn get_periods(frequency: &Freq) -> Vec<usize> {
     match frequency {
-        Freq::Secondly(10) => vec![6],
+        Freq::Secondly(10) => vec![6, 360],
         Freq::Minutely(5) => vec![12, 288],
         Freq::Minutely(10) => vec![6, 144],
         Freq::Minutely(15) => vec![4, 96],
@@ -1389,6 +1389,16 @@ mod tests {
         assert!(s.iter().flat_map(|p| p.iter()).all(|v| v.is_finite()));
     }
 
+    #[test]
+    fn select_period_picks_hourly_cycle_for_secondly_10() {
+        use libm::sin;
+        let y: Vec<f64> = (0..360 * 4)
+            .map(|i| 100.0 + 20.0 * sin(i as f64 * core::f64::consts::PI * 2.0 / 360.0))
+            .collect();
+        let (p, ..) = select_period(&y, y.len(), &Freq::Secondly(10));
+        assert_eq!(p, 360);
+    }
+
     // select_period returns svd_s/nc_svd; optshrink is applied to l;
     // l_raw (pre-shrinkage) is used for phase-noise residuals.
     // We verify that: (a) select_period returns a non-trivial svd_s for a periodic series,
@@ -1674,6 +1684,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn forecast_accepts_more_covariates_than_training_rows() {
+        let content = fs::read_to_string("examples/dataset/elec_per_capita.csv").unwrap();
+        let rows: Vec<Vec<f64>> = content
+            .lines()
+            .skip(1)
+            .map(|l| l.split(',').skip(1).map(|v| v.trim().parse::<f64>().unwrap()).collect())
+            .collect();
+        let (n, horizon) = (5usize, 2usize);
+        let y: Vec<f64> = rows[..n].iter().map(|r| r[0]).collect();
+        let x_hist: Vec<f64> = rows[..n].iter().flat_map(|r| r[1..].to_vec()).collect();
+        let x_future: Vec<f64> =
+            rows[n..n + horizon].iter().flat_map(|r| r[1..].to_vec()).collect();
+        let (s, _) = forecast(
+            &y,
+            &Freq::Yearly,
+            horizon,
+            20,
+            0,
+            Some((&x_hist, &x_future)),
+            NoiseMode::Bootstrap,
+        )
+        .unwrap();
+        assert_eq!(s.len(), 20);
+        assert!(s.iter().flatten().all(|v| v.is_finite()));
+    }
+
     // ── dataset-iter tests ────────────────────────────────────────────────
     //
     // ParseMode:
@@ -1797,7 +1834,7 @@ mod tests {
     #[test]
     fn freq_period_table_all_variants() {
         let cases: &[(Freq, usize, &[usize])] = &[
-            (Freq::Secondly(10), 6, &[6]),
+            (Freq::Secondly(10), 6, &[6, 360]),
             (Freq::Minutely(5), 12, &[12, 288]),
             (Freq::Minutely(10), 6, &[6, 144]),
             (Freq::Minutely(15), 4, &[4, 96]),
