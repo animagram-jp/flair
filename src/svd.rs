@@ -549,8 +549,8 @@ pub fn svd(a: &[Vec<f64>]) -> (Vec<Vec<f64>>, Vec<f64>, Vec<Vec<f64>>) {
         // svd(A^T) = (U', s, Vt')  →  svd(A) = (Vt'^T, s, U'^T)
         let at = transpose(a, m, n);
         let (u_t, s, vt_t) = svd_impl(&at, true, true);
-        let u = transpose(&vt_t, n, m); // Vt'^T: m×k
-        let vt = transpose(&u_t, m, n); // U'^T:  k×n
+        let u = transpose(&vt_t, m, m); // Vt'^T: m×k
+        let vt = transpose(&u_t, n, m); // U'^T:  k×n
         (u, s, vt)
     }
 }
@@ -777,7 +777,8 @@ fn svd_impl(
 mod tests {
     use super::*;
     extern crate std;
-    use std::println;
+    use alloc::format;
+    use std::{fs, println};
 
     fn nalgebra_singvals(a: &[Vec<f64>]) -> Vec<f64> {
         use nalgebra::DMatrix;
@@ -1013,6 +1014,56 @@ mod tests {
             assert!(rel < 1e-6, "tall-ridge s[{i}]: nalgebra={sr:.6} flair={sf:.6} rel={rel:.2e}");
         }
         assert_svd_quality("tall-ridge", &a, 1e-10, 1e-10);
+    }
+
+    fn fold_dataset(file: &str, column: usize, period: usize) -> Vec<Vec<f64>> {
+        let content = fs::read_to_string(format!("examples/dataset/{file}")).unwrap();
+        let y: Vec<f64> = content
+            .lines()
+            .skip(1)
+            .filter_map(|l| l.split(',').nth(column)?.trim().parse::<f64>().ok())
+            .collect();
+        let cycles = y.len() / period;
+        let offset = y.len() - cycles * period;
+        (0..period).map(|ph| (0..cycles).map(|ci| y[offset + ci * period + ph]).collect()).collect()
+    }
+
+    #[test]
+    fn svd_matches_nalgebra_on_folded_datasets() {
+        let cases = [
+            ("air_passengers.csv", 2, 12),
+            ("nottem.csv", 2, 12),
+            ("noaa_temp_monthly.csv", 1, 12),
+            ("sunspot_year.csv", 2, 11),
+        ];
+        for (file, column, period) in cases {
+            let folded = fold_dataset(file, column, period);
+            let transposed = transpose(&folded, folded.len(), folded[0].len());
+            for a in [folded, transposed] {
+                let label = format!("{file} {}x{}", a.len(), a[0].len());
+                let dm = nalgebra::DMatrix::from_fn(a.len(), a[0].len(), |r, c| a[r][c]);
+                let reference = dm.svd(true, true);
+                let mut order: Vec<usize> = (0..reference.singular_values.len()).collect();
+                order.sort_by(|&i, &j| {
+                    reference.singular_values[j].total_cmp(&reference.singular_values[i])
+                });
+
+                let (u, s, vt) = svd(&a);
+                let s_top = reference.singular_values[order[0]];
+                for (i, &k) in order.iter().enumerate() {
+                    let diff = (reference.singular_values[k] - s[i]).abs() / s_top;
+                    assert!(diff < 1e-12, "{label} s[{i}]: |ds|/s0={diff:.2e}");
+                }
+
+                let u_ref = reference.u.as_ref().unwrap().column(order[0]);
+                let vt_ref = reference.v_t.as_ref().unwrap().row(order[0]);
+                let u_dot: f64 = (0..a.len()).map(|r| u[r][0] * u_ref[r]).sum();
+                let vt_dot: f64 = (0..a[0].len()).map(|c| vt[0][c] * vt_ref[c]).sum();
+                assert!((u_dot.abs() - 1.0).abs() < 1e-12, "{label} u[:,0]: |dot|={u_dot}");
+                assert!((vt_dot.abs() - 1.0).abs() < 1e-12, "{label} vt[0]: |dot|={vt_dot}");
+                assert!(u_dot * vt_dot > 0.0, "{label} leading sign pair differs");
+            }
+        }
     }
 
     /// Full reconstruction vs nalgebra: verifies (U, s, Vt) reconstruction and orthogonality.
