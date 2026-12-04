@@ -88,7 +88,7 @@ let (bands, _) = forecast_quantiles(&y, &Freq::Monthly, 12, 200, 42, None, Noise
 ```rust
 Freq::Secondly(10)
 Freq::Minutely(5 | 10 | 15 | 30)
-Freq::Hourly(1 | 12)
+Freq::Hourly(1 | 2 | 12)
 Freq::Daily
 Freq::Weekly
 Freq::Monthly
@@ -246,7 +246,7 @@ let (bands, _) = forecast_quantiles(&y, &Freq::Monthly, 12, 200, 42, None, Noise
 ```rust
 Freq::Secondly(10)
 Freq::Minutely(5 | 10 | 15 | 30)
-Freq::Hourly(1 | 12)
+Freq::Hourly(1 | 2 | 12)
 Freq::Daily
 Freq::Weekly
 Freq::Monthly
