@@ -823,7 +823,7 @@ fn forecast_inner(
                         .collect()
                 })
                 .collect();
-            return Ok((samples, Confidence { rank1: None, gcv: None }));
+            return Ok((samples, Confidence { rank1: None, n_c: None, gcv: None }));
         }
     }
 
@@ -1254,12 +1254,22 @@ fn forecast_inner(
 
     let _ = (x_future_mat, x_l_raw, x_future_l_raw); // consumed above, suppress unused warning
 
-    // Reuse svd_s from select_period (One SVD principle; same matrix as mat).
-    let rank1 = {
-        let total: f64 = svd_s.iter().map(|&v| v * v).sum();
-        if total < EPS || big_p < 2 { None } else { Some(svd_s[0] * svd_s[0] / total) }
+    let (rank1, n_c) = if big_p < 2 {
+        (None, None)
+    } else {
+        let col_mean: Vec<f64> =
+            (0..n_complete).map(|ci| l_raw[ci] / big_p as f64).collect();
+        let centered: Vec<Vec<f64>> = mat
+            .iter()
+            .map(|row| row.iter().zip(&col_mean).map(|(&v, &m)| v - m).collect())
+            .collect();
+        let s = svd::svdvals(&centered);
+        let total: f64 = s.iter().map(|&v| v * v).sum();
+        let scale: f64 = mat.iter().flatten().map(|&v| v * v).sum();
+        let rank1 = if total <= EPS * scale { None } else { Some(s[0] * s[0] / total) };
+        (rank1, Some(n_complete))
     };
-    let conf = Confidence { rank1, gcv: Some(gcv_min) };
+    let conf = Confidence { rank1, n_c, gcv: Some(gcv_min) };
 
     Ok((samples, conf))
 }
@@ -1426,6 +1436,7 @@ mod tests {
         let (samples, conf) = forecast(&y, &freq, 12, 50, 0, None, NoiseMode::Bootstrap).unwrap();
         assert!(samples.iter().flat_map(|p| p.iter()).all(|v| v.is_finite()));
         assert!(conf.rank1.is_some());
+        assert_eq!(conf.n_c, Some(12));
     }
 
     // ── #19 covariate tests ───────────────────────────────────────────────

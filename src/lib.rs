@@ -110,9 +110,10 @@ impl Freq {
 // ============================================================
 
 pub struct Confidence {
-    /// sigma_1^2 / sum(sigma_i^2): rank-1 signal strength (1.0 = single period, ~1/P = flat).
+    /// sigma_1^2 / sum(sigma_i^2): rank-1 signal strength (1.0 = single period).
     /// None for Yearly (P=1) or series too short for the Level x Shape decomposition.
     pub rank1: Option<f64>,
+    pub n_c:   Option<usize>,
     /// Minimum Ridge LOOCV error; lower is more predictable.
     pub gcv:   Option<f64>,
 }
