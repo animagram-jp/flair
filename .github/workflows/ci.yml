@@ -3,7 +3,6 @@ name: "CI"
 on:
     push:
         branches: ["main"]
-        tags: ["*.*.*"]
     pull_request:
     workflow_dispatch:
 
@@ -16,7 +15,6 @@ concurrency:
 
 jobs:
     changes:
-        if: github.ref_type != 'tag'
         runs-on: ubuntu-latest
         outputs:
             code: ${{ steps.diff.outputs.code }}
@@ -35,7 +33,7 @@ jobs:
               run: |
                   if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
                       echo "code=true" >> "$GITHUB_OUTPUT"
-                  elif git diff --name-only "$BASE...$HEAD" | grep -q -v -E '(\.md|^LICENSE)$'; then
+                  elif git diff --name-only "$BASE...$HEAD" | grep -q -v -E '(\.md|^LICENSE|^NOTICE)$'; then
                       echo "code=true" >> "$GITHUB_OUTPUT"
                   else
                       echo "code=false" >> "$GITHUB_OUTPUT"
@@ -48,6 +46,8 @@ jobs:
         steps:
             - name: "git checkout"
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
             - name: "install nightly rustfmt and clippy"
               run: rustup toolchain install nightly --profile minimal --component rustfmt,clippy
@@ -62,51 +62,6 @@ jobs:
               run: cargo doc --all-features --no-deps
               env:
                   RUSTDOCFLAGS: "-D warnings"
-
-    reuse:
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        runs-on: ubuntu-latest
-        steps:
-            - name: "git checkout"
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
-
-            - name: "reuse lint"
-              uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
-
-    test:
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        runs-on: ubuntu-latest
-        permissions:
-            contents: read
-            id-token: write
-        steps:
-            - name: "git checkout"
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-            - name: "install llvm-tools"
-              run: rustup toolchain install nightly --profile minimal --component llvm-tools-preview
-
-            - name: "install cargo-llvm-cov"
-              uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-              with:
-                  tool: "cargo-llvm-cov"
-
-            - name: "cargo test"
-              run: |
-                  cargo test --doc --all-features
-                  cargo +nightly llvm-cov --branch --lib --tests --all-features --lcov --output-path lcov.info
-
-            - name: "cargo run (integration_tests)"
-              run: cargo run --example integration_tests
-
-            - name: "upload coverage"
-              uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-              with:
-                  files: "lcov.info"
-                  use_oidc: true
-                  fail_ci_if_error: true
 
     signoff:
         if: github.event_name == 'pull_request'

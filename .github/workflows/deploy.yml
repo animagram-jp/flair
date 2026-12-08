@@ -18,7 +18,78 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
+    reuse:
+        runs-on: ubuntu-latest
+        steps:
+            - name: "git checkout"
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: "reuse lint"
+              uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
+
+    test:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            id-token: write
+        steps:
+            - name: "git checkout"
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: "install llvm-tools"
+              run: rustup toolchain install nightly --profile minimal --component llvm-tools-preview
+
+            - name: "install cargo-llvm-cov"
+              uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+              with:
+                  tool: "cargo-llvm-cov"
+
+            - name: "cargo test"
+              run: |
+                  cargo test --doc --all-features
+                  cargo +nightly llvm-cov --branch --lib --tests --all-features --lcov --output-path lcov.info
+
+            - name: "cargo run (integration_tests)"
+              run: cargo run --example integration_tests
+
+            - name: "upload coverage"
+              uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+              with:
+                  files: "lcov.info"
+                  use_oidc: true
+                  fail_ci_if_error: true
+
+    codeql:
+        permissions:
+            contents: read
+            security-events: write
+        uses: ./.github/workflows/codeql.yml
+
+    alert:
+        needs: codeql
+        runs-on: ubuntu-latest
+        permissions:
+            security-events: read
+            vulnerability-alerts: read
+        steps:
+            - name: "verify no open alert"
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  REF: ${{ github.ref }}
+              run: |
+                  code="$(gh api -X GET "repos/$GITHUB_REPOSITORY/code-scanning/alerts" -f tool_name=CodeQL -f ref="$REF" -f state=open --paginate --jq '.[].html_url')"
+                  dependency="$(gh api -X GET "repos/$GITHUB_REPOSITORY/dependabot/alerts" -f state=open --paginate --jq '.[].html_url')"
+                  for url in $code $dependency; do
+                      echo "::error::open alert $url"
+                  done
+                  test -z "$code$dependency"
+
     deploy-crates:
+        needs: [reuse, test, alert]
         if: github.event_name == 'push' || inputs.crates
         runs-on: ubuntu-latest
         permissions:
@@ -29,6 +100,8 @@ jobs:
         steps:
             - name: "git checkout"
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
             - name: "verify tag matches Cargo.toml version"
               run: |
