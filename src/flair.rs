@@ -1674,6 +1674,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn forecast_accepts_more_covariates_than_training_rows() {
+        let content = fs::read_to_string("examples/dataset/elec_per_capita.csv").unwrap();
+        let rows: Vec<Vec<f64>> = content
+            .lines()
+            .skip(1)
+            .map(|l| l.split(',').skip(1).map(|v| v.trim().parse::<f64>().unwrap()).collect())
+            .collect();
+        let (n, horizon) = (5usize, 2usize);
+        let y: Vec<f64> = rows[..n].iter().map(|r| r[0]).collect();
+        let x_hist: Vec<f64> = rows[..n].iter().flat_map(|r| r[1..].to_vec()).collect();
+        let x_future: Vec<f64> =
+            rows[n..n + horizon].iter().flat_map(|r| r[1..].to_vec()).collect();
+        let (s, _) = forecast(
+            &y,
+            &Freq::Yearly,
+            horizon,
+            20,
+            0,
+            Some((&x_hist, &x_future)),
+            NoiseMode::Bootstrap,
+        )
+        .unwrap();
+        assert_eq!(s.len(), 20);
+        assert!(s.iter().flatten().all(|v| v.is_finite()));
+    }
+
     // ── dataset-iter tests ────────────────────────────────────────────────
     //
     // ParseMode:
