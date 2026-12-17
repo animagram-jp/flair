@@ -18,7 +18,8 @@ std = []
 libm = "0.2"
 
 [dev-dependencies]
-nalgebra = "0.35"
+nalgebra   = "0.35"
+quadrature = "0.1.2"
 
 [lib]
 name = "flair"
