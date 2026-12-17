@@ -110,9 +110,14 @@ impl Freq {
 // ============================================================
 
 pub struct Confidence {
-    /// sigma_1^2 / sum(sigma_i^2): rank-1 signal strength (1.0 = single period, ~1/P = flat).
-    /// None for Yearly (P=1) or series too short for the Level x Shape decomposition.
+    /// Centered r1 (arXiv:2605.07222, Section 2): sigma_1^2 / sum(sigma_i^2) of the P x n_c matrix
+    /// with each phase's mean across cycles subtracted.
+    /// None for Yearly (P=1), series too short for the Level x Shape decomposition,
+    /// or series whose phases do not vary across cycles.
     pub rank1: Option<f64>,
+    /// Number of complete cycles of the P x n_c matrix.
+    /// None for Yearly (P=1) or series too short for the Level x Shape decomposition.
+    pub n_c:   Option<usize>,
     /// Minimum Ridge LOOCV error; lower is more predictable.
     pub gcv:   Option<f64>,
 }

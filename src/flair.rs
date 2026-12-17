@@ -823,7 +823,7 @@ fn forecast_inner(
                         .collect()
                 })
                 .collect();
-            return Ok((samples, Confidence { rank1: None, gcv: None }));
+            return Ok((samples, Confidence { rank1: None, n_c: None, gcv: None }));
         }
     }
 
@@ -1254,12 +1254,23 @@ fn forecast_inner(
 
     let _ = (x_future_mat, x_l_raw, x_future_l_raw); // consumed above, suppress unused warning
 
-    // Reuse svd_s from select_period (One SVD principle; same matrix as mat).
-    let rank1 = {
-        let total: f64 = svd_s.iter().map(|&v| v * v).sum();
-        if total < EPS || big_p < 2 { None } else { Some(svd_s[0] * svd_s[0] / total) }
+    let (rank1, n_c) = if big_p < 2 {
+        (None, None)
+    } else {
+        let centered: Vec<Vec<f64>> = mat
+            .iter()
+            .map(|row| {
+                let mean = row.iter().sum::<f64>() / n_complete as f64;
+                row.iter().map(|&v| v - mean).collect()
+            })
+            .collect();
+        let s = svd::svdvals(&centered);
+        let total: f64 = s.iter().map(|&v| v * v).sum();
+        let scale: f64 = mat.iter().flatten().map(|&v| v * v).sum();
+        let rank1 = if total <= EPS * scale { None } else { Some(s[0] * s[0] / total) };
+        (rank1, Some(n_complete))
     };
-    let conf = Confidence { rank1, gcv: Some(gcv_min) };
+    let conf = Confidence { rank1, n_c, gcv: Some(gcv_min) };
 
     Ok((samples, conf))
 }
@@ -1425,7 +1436,23 @@ mod tests {
         // End-to-end: output must be finite.
         let (samples, conf) = forecast(&y, &freq, 12, 50, 0, None, NoiseMode::Bootstrap).unwrap();
         assert!(samples.iter().flat_map(|p| p.iter()).all(|v| v.is_finite()));
-        assert!(conf.rank1.is_some());
+        assert!(conf.rank1.is_none());
+        assert_eq!(conf.n_c, Some(12));
+    }
+
+    #[test]
+    fn rank1_is_centered_r1() {
+        use libm::sin;
+        let y: Vec<f64> = (0..144)
+            .map(|i| {
+                (100.0 + i as f64)
+                    * (1.0 + 0.2 * sin(i as f64 * core::f64::consts::PI * 2.0 / 12.0))
+            })
+            .collect();
+        let (_, conf) =
+            forecast(&y, &Freq::Monthly, 12, 50, 0, None, NoiseMode::Bootstrap).unwrap();
+        assert!(conf.rank1.unwrap() > 0.999, "rank1={:?}", conf.rank1);
+        assert_eq!(conf.n_c, Some(12));
     }
 
     // ── #19 covariate tests ───────────────────────────────────────────────
