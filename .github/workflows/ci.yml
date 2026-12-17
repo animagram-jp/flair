@@ -49,14 +49,31 @@ jobs:
               with:
                   persist-credentials: false
 
-            - name: "install nightly rustfmt and clippy"
-              run: rustup toolchain install nightly --profile minimal --component rustfmt,clippy
+            - name: "install clippy and nightly rustfmt"
+              run: |
+                  rustup component add clippy
+                  rustup toolchain install nightly --profile minimal --component rustfmt
+
+            - name: "resolve rustc version"
+              id: "rustc"
+              run: echo "hash=$(rustc -Vv | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+            - name: "cache cargo"
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index
+                      ~/.cargo/registry/cache
+                      ~/.cargo/git/db
+                      target
+                  key: "cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.rustc.outputs.hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}"
+                  restore-keys: "cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.rustc.outputs.hash }}-"
 
             - name: "cargo fmt"
               run: cargo +nightly fmt --check
 
             - name: "cargo clippy"
-              run: cargo +nightly clippy --all-features --all-targets
+              run: cargo clippy --all-features --all-targets
 
             - name: "cargo doc"
               run: cargo doc --all-features --no-deps
