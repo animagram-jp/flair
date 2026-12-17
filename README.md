@@ -49,7 +49,8 @@ use flair::{forecast_mean, Freq, NoiseMode};
 let y: Vec<f64> = vec![/* observed values */];
 let (mean_fc, conf) = forecast_mean(&y, &Freq::Monthly, 12, 200, 42, None, NoiseMode::Bootstrap).unwrap();
 // mean_fc: Vec<f64> of length 12
-// conf.rank1: seasonal signal strength (1.0 = strong seasonality)
+// conf.rank1: centered r1 (1.0 = cycle-to-cycle variation is a single Level x Shape)
+// conf.n_c:   number of complete cycles
 // conf.gcv:   Ridge LOO error (lower = more predictable level)
 ```
 
@@ -88,7 +89,7 @@ let (bands, _) = forecast_quantiles(&y, &Freq::Monthly, 12, 200, 42, None, Noise
 ```rust
 Freq::Secondly(10)
 Freq::Minutely(5 | 10 | 15 | 30)
-Freq::Hourly(1 | 12)
+Freq::Hourly(1 | 2 | 12)
 Freq::Daily
 Freq::Weekly
 Freq::Monthly
@@ -119,7 +120,8 @@ NoiseMode::default()          // same as Bootstrap
 
 | field | type | description |
 |-------|------|-------------|
-| `rank1` | `Option<f64>` | `s[0]²/Σs²` of seasonal matrix. 1.0 = pure rank-1 seasonality. `None` when period=1 (e.g. Yearly) or series too short. |
+| `rank1` | `Option<f64>` | Centered r1 of [arXiv:2605.07222](https://arxiv.org/abs/2605.07222) Section 2: `s[0]²/Σs²` of the P×n_c matrix with each phase's mean across cycles subtracted. 1.0 = cycle-to-cycle variation is a single Level×Shape. `None` when period=1 (e.g. Yearly), series too short, or phases do not vary across cycles. |
+| `n_c` | `Option<usize>` | Number of complete cycles of the P×n_c matrix. `None` when period=1 (e.g. Yearly) or series too short. |
 | `gcv` | `Option<f64>` | Ridge LOO error on Level series. Lower = Level more predictable. Scale depends on Box-Cox transform. |
 
 # Dataset Test
@@ -131,12 +133,12 @@ Run: `cargo run --example forecast_validation --release`
 
 | dataset | freq | obs | horizon | rank1 | MAE | RMSE | MAPE | MASE |
 |---------|------|-----|---------|-------|-----|------|------|------|
-| air_passengers | M | 144 | 12 | 0.999 | 11.50 | 16.48 | 2.66% | 0.55 |
-| nottem | M | 240 | 12 | 0.998 | 1.66 | 2.19 | 3.86% | 0.38 |
-| noaa_temp_monthly | M | 1,740 | 12 | 0.996 | 0.11 | 0.12 | 36.19% | 1.23 |
+| air_passengers | M | 144 | 12 | 0.992 | 11.50 | 16.48 | 2.66% | 0.55 |
+| nottem | M | 240 | 12 | 0.313 | 1.66 | 2.19 | 3.86% | 0.38 |
+| noaa_temp_monthly | M | 1,740 | 12 | 0.832 | 0.11 | 0.12 | 36.19% | 1.23 |
 | sunspot_year | A | 289 | 10 | n/a | 35.28 | 39.31 | 95.01% | 2.19 |
 | noaa_temp_annual | A | 145 | 10 | n/a | 0.18 | 0.21 | 33.42% | 2.17 |
-| japan_demand_tokyo | H | 70,128 | 24 | 0.994 | 1856.45 | 2137.50 | 5.58% | 1.47 |
+| japan_demand_tokyo | H | 70,128 | 24 | 0.729 | 1856.45 | 2137.50 | 5.58% | 1.47 |
 | elec_japan | A | 34 | 5 | n/a | 220.06 | 262.78 | 2.81% | 1.33 |
 | elec_usa | A | 34 | 5 | n/a | 298.74 | 331.71 | 2.38% | 1.40 |
 | elec_germany | A | 34 | 5 | n/a | 415.22 | 475.72 | 6.35% | 4.21 |
@@ -207,7 +209,8 @@ use flair::{forecast_mean, Freq, NoiseMode};
 let y: Vec<f64> = vec![/* 観測値 */];
 let (mean_fc, conf) = forecast_mean(&y, &Freq::Monthly, 12, 200, 42, None, NoiseMode::Bootstrap).unwrap();
 // mean_fc: 長さ12のVec<f64>
-// conf.rank1: 季節性の強さ（1.0 = 強い季節性）
+// conf.rank1: centered r1（1.0 = 周期間の変動が単一のLevel×Shape）
+// conf.n_c:   完全周期の数
 // conf.gcv:   Ridge LOO誤差（低いほどLevelが予測しやすい）
 ```
 
@@ -246,7 +249,7 @@ let (bands, _) = forecast_quantiles(&y, &Freq::Monthly, 12, 200, 42, None, Noise
 ```rust
 Freq::Secondly(10)
 Freq::Minutely(5 | 10 | 15 | 30)
-Freq::Hourly(1 | 12)
+Freq::Hourly(1 | 2 | 12)
 Freq::Daily
 Freq::Weekly
 Freq::Monthly
@@ -277,7 +280,8 @@ NoiseMode::default()          // Bootstrap と同じ
 
 | フィールド | 型 | 説明 |
 |-----------|-----|------|
-| `rank1` | `Option<f64>` | 季節行列の `s[0]²/Σs²`。1.0 = 完全な単一周期性。`None` は period=1（Yearly 等）または系列が短い場合（エラーではない）。 |
+| `rank1` | `Option<f64>` | [arXiv:2605.07222](https://arxiv.org/abs/2605.07222)のSection 2のcentered r1。P×n_c行列から各位相の周期間平均を引いた行列の`s[0]²/Σs²`。1.0 = 周期間の変動が単一のLevel×Shape。`None`はperiod=1（Yearly等）、系列が短い場合、または位相が周期間で変動しない場合（エラーではない）。 |
+| `n_c` | `Option<usize>` | P×n_c行列の完全周期の数。`None`はperiod=1（Yearly等）または系列が短い場合。 |
 | `gcv` | `Option<f64>` | RidgeのLOOCV最小誤差。低いほどLevelが予測しやすい。スケールはBox-Cox変換依存。 |
 
 ## データセットテスト
@@ -289,12 +293,12 @@ NoiseMode::default()          // Bootstrap と同じ
 
 | データセット | 頻度 | 観測数 | horizon | rank1 | MAE | RMSE | MAPE | MASE |
 |------------|------|--------|---------|-------|-----|------|------|------|
-| air_passengers | 月次 | 144 | 12 | 0.999 | 11.50 | 16.48 | 2.66% | 0.55 |
-| nottem | 月次 | 240 | 12 | 0.998 | 1.66 | 2.19 | 3.86% | 0.38 |
-| noaa_temp_monthly | 月次 | 1,740 | 12 | 0.996 | 0.11 | 0.12 | 36.19% | 1.23 |
+| air_passengers | 月次 | 144 | 12 | 0.992 | 11.50 | 16.48 | 2.66% | 0.55 |
+| nottem | 月次 | 240 | 12 | 0.313 | 1.66 | 2.19 | 3.86% | 0.38 |
+| noaa_temp_monthly | 月次 | 1,740 | 12 | 0.832 | 0.11 | 0.12 | 36.19% | 1.23 |
 | sunspot_year | 年次 | 289 | 10 | n/a | 35.28 | 39.31 | 95.01% | 2.19 |
 | noaa_temp_annual | 年次 | 145 | 10 | n/a | 0.18 | 0.21 | 33.42% | 2.17 |
-| japan_demand_tokyo | 時次 | 70,128 | 24 | 0.994 | 1856.45 | 2137.50 | 5.58% | 1.47 |
+| japan_demand_tokyo | 時次 | 70,128 | 24 | 0.729 | 1856.45 | 2137.50 | 5.58% | 1.47 |
 | elec_japan | 年次 | 34 | 5 | n/a | 220.06 | 262.78 | 2.81% | 1.33 |
 | elec_usa | 年次 | 34 | 5 | n/a | 298.74 | 331.71 | 2.38% | 1.40 |
 | elec_germany | 年次 | 34 | 5 | n/a | 415.22 | 475.72 | 6.35% | 4.21 |

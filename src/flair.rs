@@ -208,7 +208,7 @@ fn get_period(frequency: &Freq) -> usize {
 
 fn get_periods(frequency: &Freq) -> Vec<usize> {
     match frequency {
-        Freq::Secondly(10) => vec![6],
+        Freq::Secondly(10) => vec![6, 360],
         Freq::Minutely(5) => vec![12, 288],
         Freq::Minutely(10) => vec![6, 144],
         Freq::Minutely(15) => vec![4, 96],
@@ -823,7 +823,7 @@ fn forecast_inner(
                         .collect()
                 })
                 .collect();
-            return Ok((samples, Confidence { rank1: None, gcv: None }));
+            return Ok((samples, Confidence { rank1: None, n_c: None, gcv: None }));
         }
     }
 
@@ -1254,12 +1254,23 @@ fn forecast_inner(
 
     let _ = (x_future_mat, x_l_raw, x_future_l_raw); // consumed above, suppress unused warning
 
-    // Reuse svd_s from select_period (One SVD principle; same matrix as mat).
-    let rank1 = {
-        let total: f64 = svd_s.iter().map(|&v| v * v).sum();
-        if total < EPS || big_p < 2 { None } else { Some(svd_s[0] * svd_s[0] / total) }
+    let (rank1, n_c) = if big_p < 2 {
+        (None, None)
+    } else {
+        let centered: Vec<Vec<f64>> = mat
+            .iter()
+            .map(|row| {
+                let mean = row.iter().sum::<f64>() / n_complete as f64;
+                row.iter().map(|&v| v - mean).collect()
+            })
+            .collect();
+        let s = svd::svdvals(&centered);
+        let total: f64 = s.iter().map(|&v| v * v).sum();
+        let scale: f64 = mat.iter().flatten().map(|&v| v * v).sum();
+        let rank1 = if total <= EPS * scale { None } else { Some(s[0] * s[0] / total) };
+        (rank1, Some(n_complete))
     };
-    let conf = Confidence { rank1, gcv: Some(gcv_min) };
+    let conf = Confidence { rank1, n_c, gcv: Some(gcv_min) };
 
     Ok((samples, conf))
 }
@@ -1389,6 +1400,16 @@ mod tests {
         assert!(s.iter().flat_map(|p| p.iter()).all(|v| v.is_finite()));
     }
 
+    #[test]
+    fn select_period_picks_hourly_cycle_for_secondly_10() {
+        use libm::sin;
+        let y: Vec<f64> = (0..360 * 4)
+            .map(|i| 100.0 + 20.0 * sin(i as f64 * core::f64::consts::PI * 2.0 / 360.0))
+            .collect();
+        let (p, ..) = select_period(&y, y.len(), &Freq::Secondly(10));
+        assert_eq!(p, 360);
+    }
+
     // select_period returns svd_s/nc_svd; optshrink is applied to l;
     // l_raw (pre-shrinkage) is used for phase-noise residuals.
     // We verify that: (a) select_period returns a non-trivial svd_s for a periodic series,
@@ -1415,7 +1436,23 @@ mod tests {
         // End-to-end: output must be finite.
         let (samples, conf) = forecast(&y, &freq, 12, 50, 0, None, NoiseMode::Bootstrap).unwrap();
         assert!(samples.iter().flat_map(|p| p.iter()).all(|v| v.is_finite()));
-        assert!(conf.rank1.is_some());
+        assert!(conf.rank1.is_none());
+        assert_eq!(conf.n_c, Some(12));
+    }
+
+    #[test]
+    fn rank1_is_centered_r1() {
+        use libm::sin;
+        let y: Vec<f64> = (0..144)
+            .map(|i| {
+                (100.0 + i as f64)
+                    * (1.0 + 0.2 * sin(i as f64 * core::f64::consts::PI * 2.0 / 12.0))
+            })
+            .collect();
+        let (_, conf) =
+            forecast(&y, &Freq::Monthly, 12, 50, 0, None, NoiseMode::Bootstrap).unwrap();
+        assert!(conf.rank1.unwrap() > 0.999, "rank1={:?}", conf.rank1);
+        assert_eq!(conf.n_c, Some(12));
     }
 
     // ── #19 covariate tests ───────────────────────────────────────────────
@@ -1674,6 +1711,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn forecast_accepts_more_covariates_than_training_rows() {
+        let content = fs::read_to_string("examples/dataset/elec_per_capita.csv").unwrap();
+        let rows: Vec<Vec<f64>> = content
+            .lines()
+            .skip(1)
+            .map(|l| l.split(',').skip(1).map(|v| v.trim().parse::<f64>().unwrap()).collect())
+            .collect();
+        let (n, horizon) = (5usize, 2usize);
+        let y: Vec<f64> = rows[..n].iter().map(|r| r[0]).collect();
+        let x_hist: Vec<f64> = rows[..n].iter().flat_map(|r| r[1..].to_vec()).collect();
+        let x_future: Vec<f64> =
+            rows[n..n + horizon].iter().flat_map(|r| r[1..].to_vec()).collect();
+        let (s, _) = forecast(
+            &y,
+            &Freq::Yearly,
+            horizon,
+            20,
+            0,
+            Some((&x_hist, &x_future)),
+            NoiseMode::Bootstrap,
+        )
+        .unwrap();
+        assert_eq!(s.len(), 20);
+        assert!(s.iter().flatten().all(|v| v.is_finite()));
+    }
+
     // ── dataset-iter tests ────────────────────────────────────────────────
     //
     // ParseMode:
@@ -1797,7 +1861,7 @@ mod tests {
     #[test]
     fn freq_period_table_all_variants() {
         let cases: &[(Freq, usize, &[usize])] = &[
-            (Freq::Secondly(10), 6, &[6]),
+            (Freq::Secondly(10), 6, &[6, 360]),
             (Freq::Minutely(5), 12, &[12, 288]),
             (Freq::Minutely(10), 6, &[6, 144]),
             (Freq::Minutely(15), 4, &[4, 96]),
