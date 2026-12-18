@@ -105,7 +105,7 @@ jobs:
 
             - name: "verify tag matches Cargo.toml version"
               run: |
-                  version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+                  version="$(sed -n 's/^version *= *"\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
                   test "$version" = "${GITHUB_REF_NAME}"
 
             - name: "crates.io authentication"
