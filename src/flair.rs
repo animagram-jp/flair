@@ -53,6 +53,9 @@ pub fn forecast(
     if y.is_empty() {
         return Err(Error::InvalidInput("y must not be empty"));
     }
+    if y.iter().any(|v| v.is_infinite()) {
+        return Err(Error::InvalidInput("y must not contain infinite values"));
+    }
     if horizon < 1 {
         return Err(Error::InvalidInput("horizon must be >= 1"));
     }
@@ -62,6 +65,9 @@ pub fn forecast(
     let exog = if let Some((x_hist, x_future)) = covariates {
         if x_hist.is_empty() || x_future.is_empty() {
             return Err(Error::InvalidInput("covariates must not be empty"));
+        }
+        if x_hist.iter().chain(x_future).any(|v| v.is_infinite()) {
+            return Err(Error::InvalidInput("covariates must not contain infinite values"));
         }
         if x_hist.len() % y.len() != 0 {
             return Err(Error::InvalidInput("x_historical length must be a multiple of y length"));
@@ -1413,6 +1419,27 @@ mod tests {
             forecast(&[1.0, 2.0], &Freq::hourly(1).unwrap(), 5, 0, 0, None, NoiseMode::Bootstrap)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn forecast_rejects_infinite_values() {
+        let y: Vec<f64> = (0..120).map(|i| 100.0 + (i % 12) as f64).collect();
+        let (x_hist, x_future) = (vec![1.0; 120], vec![1.0; 3]);
+        let run = |y: &[f64], x_hist: &[f64], x_future: &[f64]| {
+            let covariates = Some((x_hist, x_future));
+            forecast(y, &Freq::Monthly, 3, 5, 0, covariates, NoiseMode::Bootstrap)
+        };
+        assert!(run(&y, &x_hist, &x_future).is_ok());
+        for bad in [f64::INFINITY, f64::NEG_INFINITY] {
+            let replace = |v: &[f64]| {
+                let mut v = v.to_vec();
+                v[1] = bad;
+                v
+            };
+            assert!(matches!(run(&replace(&y), &x_hist, &x_future), Err(Error::InvalidInput(_))));
+            assert!(matches!(run(&y, &replace(&x_hist), &x_future), Err(Error::InvalidInput(_))));
+            assert!(matches!(run(&y, &x_hist, &replace(&x_future)), Err(Error::InvalidInput(_))));
+        }
     }
 
     #[test]

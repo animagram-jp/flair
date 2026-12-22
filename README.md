@@ -70,12 +70,12 @@ let (bands, _) = forecast_quantiles(&y, &Freq::Monthly, 12, 200, 42, None, Noise
 
 **Common arguments**
 
-- **`y: &[f64]`** — Observed values as a flat, equally-spaced 1-D array. No timestamps; the interval is given separately via `freq`.
+- **`y: &[f64]`** — Observed values as a flat, equally-spaced 1-D array. No timestamps; the interval is given separately via `freq`. `NaN` is interpolated; infinite values return `Error::InvalidInput`.
 - **`freq: &Freq`** — Observation interval enum. Construct via `Freq::hourly(1)`, `Freq::Daily`, `Freq::Monthly`, etc.
 - **`horizon: usize`** — Number of steps ahead to forecast.
 - **`n_samples: usize`** — Number of Monte-Carlo sample paths (accuracy vs. speed trade-off).
 - **`seed: u64`** — RNG seed for reproducibility. Pass `seed_from_time()` for non-deterministic output.
-- **`covariates: Option<(&[f64], &[f64])>`** — Optional exogenous variables `(x_historical, x_future)` in row-major layout. `x_historical` length must be a multiple of `y.len()`; `x_future` length must equal `horizon * k` where `k` is the number of covariate columns.
+- **`covariates: Option<(&[f64], &[f64])>`** — Optional exogenous variables `(x_historical, x_future)` in row-major layout. `x_historical` length must be a multiple of `y.len()`; `x_future` length must equal `horizon * k` where `k` is the number of covariate columns. Infinite values return `Error::InvalidInput`.
 - **`noise_mode: NoiseMode`** — Level noise sampling model. See [`NoiseMode`](#noisemode) below.
 
 | Fn | Parameter | Output | Description |
@@ -230,12 +230,12 @@ let (bands, _) = forecast_quantiles(&y, &Freq::Monthly, 12, 200, 42, None, Noise
 
 **共通引数**
 
-- **`y: &[f64]`** — 時系列の観測値のみを等間隔で並べた1次元配列。日時情報は含まない。間隔は `freq` で別途指定する。
+- **`y: &[f64]`** — 時系列の観測値のみを等間隔で並べた1次元配列。日時情報は含まない。間隔は `freq` で別途指定する。`NaN`は補間し、無限大は`Error::InvalidInput`を返す。
 - **`freq: &Freq`** — 観測間隔を表すenum。`Freq::hourly(1)`・`Freq::Daily`・`Freq::Monthly` などで構築する。
 - **`horizon: usize`** — 何ステップ先まで予測するか。
 - **`n_samples: usize`** — モンテカルロサンプルパス本数（精度と速度のトレードオフ）。
 - **`seed: u64`** — 乱数シード（再現性のため）。非決定的な出力が必要な場合は `seed_from_time()` を渡す。
-- **`covariates: Option<(&[f64], &[f64])>`** — 外生変数 `(x_historical, x_future)` をrow-majorで渡すオプション。`x_historical` の長さは `y.len()` の倍数、`x_future` の長さは `horizon * k`（k=列数）でなければならない。
+- **`covariates: Option<(&[f64], &[f64])>`** — 外生変数 `(x_historical, x_future)` をrow-majorで渡すオプション。`x_historical` の長さは `y.len()` の倍数、`x_future` の長さは `horizon * k`（k=列数）でなければならない。無限大は`Error::InvalidInput`を返す。
 - **`noise_mode: NoiseMode`** — Level のノイズサンプリングモデル。下記 [`NoiseMode`](#noisemode-1) 参照。
 
 | 関数名 | 引数 | 戻り値 | 説明 |
