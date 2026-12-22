@@ -801,6 +801,20 @@ fn clean_exog_nan(xh: &mut [Vec<f64>], xf: &mut [Vec<f64>], k: usize) {
     }
 }
 
+fn compute_support(y: &[f64], horizon: usize) -> Option<(f64, f64)> {
+    let bound = |values: &[f64]| {
+        values.iter().filter(|v| !v.is_nan()).fold(None, |acc: Option<(f64, f64)>, &v| {
+            Some(acc.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))))
+        })
+    };
+    let lookback = (horizon * 2).max(PHASE_NOISE_K).min(y.len());
+    let (y_lo, y_hi) = bound(&y[y.len() - lookback..])?;
+    let (y_min, _) = bound(y)?;
+    let y_range = (y_hi - y_lo).max(EPS_SHAPE);
+    let floor = if y_min >= 0.0 { 0.0 } else { y_min.min(y_lo - y_range) };
+    Some((floor, y_hi + y_range))
+}
+
 // ── Main forecast function ─────────────────────────────────────────────────
 
 fn forecast_inner(
@@ -1238,17 +1252,8 @@ fn forecast_inner(
         samples.push(path);
     }
 
-    // Clip: upper = recent max + range, lower = all-time floor (asymmetric).
-    let lookback = (horizon * 2).max(PHASE_NOISE_K).min(y_raw.len());
-    let valid_rec: Vec<f64> =
-        y_raw[y_raw.len() - lookback..].iter().cloned().filter(|v| !v.is_nan()).collect();
-    let valid_all: Vec<f64> = y_raw.iter().cloned().filter(|v| !v.is_nan()).collect();
-    if !valid_rec.is_empty() && !valid_all.is_empty() {
-        let y_hi = valid_rec.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        let y_range =
-            (y_hi - valid_rec.iter().cloned().fold(f64::INFINITY, f64::min)).max(EPS_SHAPE);
-        let y_floor = valid_all.iter().cloned().fold(f64::INFINITY, f64::min);
-        let clip_hi = y_hi + y_range;
+    // Clip: upper = recent max + range
+    if let Some((clip_lo, clip_hi)) = compute_support(y_raw, horizon) {
         for path in &mut samples {
             for v in path.iter_mut() {
                 if v.is_nan() || *v == f64::NEG_INFINITY {
@@ -1256,7 +1261,7 @@ fn forecast_inner(
                 } else if *v == f64::INFINITY {
                     *v = clip_hi;
                 } else {
-                    *v = v.clamp(y_floor, clip_hi);
+                    *v = v.clamp(clip_lo, clip_hi);
                 }
             }
         }
@@ -2075,6 +2080,38 @@ mod tests {
                 assert!(v <= clip_hi_loose, "value {v} exceeds loose upper bound {clip_hi_loose}");
             }
         }
+    }
+
+    #[test]
+    fn forecast_of_declining_series_falls_below_past_minimum() {
+        let mut rng = Rng::new(1);
+        let y: Vec<f64> =
+            (0..96).map(|i| 1000.0 * exp(-(i as f64) / 40.0) * exp(0.02 * rng.normal())).collect();
+        let y_min = y.iter().cloned().fold(f64::INFINITY, f64::min);
+        let (bands, _) = forecast_quantiles(
+            &y,
+            &Freq::Monthly,
+            24,
+            200,
+            0,
+            None,
+            NoiseMode::Bootstrap,
+            &[0.0, 0.5],
+        )
+        .unwrap();
+        assert!(bands[1][23] < y_min, "median={} min={y_min}", bands[1][23]);
+        assert!(bands[0].iter().all(|&v| v >= 0.0));
+    }
+
+    #[test]
+    fn compute_support_depends_on_sign_of_series() {
+        let recent: Vec<f64> = (0..PHASE_NOISE_K).map(|i| 10.0 + (i % 5) as f64).collect();
+        let prepend = |v: f64| [&[v], &recent[..]].concat();
+        assert_eq!(compute_support(&prepend(3.0), 12), Some((0.0, 18.0)));
+        assert_eq!(compute_support(&prepend(-3.0), 12), Some((-3.0, 18.0)));
+        let negative: Vec<f64> = recent.iter().map(|v| -v).collect();
+        assert_eq!(compute_support(&negative, 12), Some((-18.0, -6.0)));
+        assert_eq!(compute_support(&[f64::NAN; 3], 12), None);
     }
 
     // Direct verification of the One-SVD principle.
