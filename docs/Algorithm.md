@@ -7,8 +7,8 @@
 ## Logic Flow
 
 1. 学習フェーズ: 過去データ
-  ↓ 前処理（ポジティブシフト）
   ↓ P選択（BIC）
+  ↓ 位置シフト選択（rank-1残差）
   ↓ 行列折り畳み → Level × Shape分解
   ↓ OptShrink → Levelのノイズ補正
   ↓ Box-Cox変換 + NLinearセンタリング
@@ -141,6 +141,18 @@ P=1のBIC = log(Var(y)) + 1 × log(n) / n
 「ただの平均+ノイズ」モデル（k=1）。これより良いPが見つからなければ周期性なしと判断し、Branch 2（生系列Ridge）に移行します。
 
 ---
+位置シフト
+
+Box-Cox変換と比率の計算には正の値が必要なため、系列に定数$k$を足す。$k$は折り畳んだ行列がrank-1(Level × Shape)に最も近くなる値を候補から選ぶ。
+
+$$k = \max(c \cdot \mathrm{std}(y) - \min(y),\ 0), \quad c \in \{0.01, 0.03, 0.1, 0.3, 1, 3, 10\}$$
+
+- 振幅がLevelに比例する乗法的な系列では$k$が0に近く、振幅が一定の加法的な系列では$k$が大きくなる。
+- 候補はデータの標準偏差に比例するので、$a \cdot y$のシフトは$y$のシフトの$a$倍になる。
+- 周期はシフト前の系列で選び、シフトはDoFガードの後に決まったPに対して選ぶ。P=1では$c = 0.1$とする。
+- rank-1残差は$\lVert A \rVert_F^2 - \sigma_1^2$なので、グラム行列1つから全候補を評価できる。残差が全体の$10^{-6}$未満のときは桁落ちするため、SVDで評価する。
+
+---
 
 # OptShrink（Gavish-Donoho 2014）
 
@@ -202,16 +214,13 @@ c = √(A + √(A² - 4β × σ_noise⁴)) / (√2 × σ₁)
 σ₁が閾値 (1+√β) × σ_noise 以下なら信号がノイズに埋もれているとみなしてc=1（縮小しない）。
 
 ---
-FLAIRでの「One SVD」原則
+特異値の受け渡し
 
-BICのためにSVDはすでに1回やっています。OptShrinkはその同じSVD結果を使い回すので追加のSVD計算ゼロ。これが「One SVD」原則です。
+位置シフトの選択は、選んだシフトでの特異値も返す。OptShrinkはその特異値を使う。
 
 ```rust
-# _select_period がSVD結果を返す
-P, secondary, period, cal, svd_s, nc_svd = _select_period(y, n, freq)
-
-# OptShrinkはsvd_sを使い回す（再計算なし）
-L = L * _optshrink_factor(svd_s, P, nc_svd)
+let (y_shift, svd_s) = select_shift(&y, big_p);
+let shrink = optshrink_factor(&svd_s, big_p, n_complete);
 ```
 
 ## 3. box cox 変換
@@ -294,8 +303,6 @@ FLAIRはSVDを1回やれば全αのGCV誤差が閉形式で計算できるとい
 // αごとのGCV誤差をsoftmax重みに変換して平均
 let w = softmax(-(gcv - gcv_min) / gcv_min);
 beta = Σ w[i] × beta_alpha[i]
-
-**注意**：「One SVD」という言葉はOptShrinkの文脈でも使われる（BICのSVDをOptShrinkが使い回す原則）。混同に注意。OptShrinkについては該当セクションを参照。
 
 ## 5. LSR1差分ターゲット（ランダムウォーク事前分布）
 
@@ -549,21 +556,23 @@ n_samples: usize
 seed:     u64
   │
   ▼
-[前処理(preprocess)]
+[欠損補間(interp_nan)]
 y:       Vec<f64>
-y_shift: f64
   │
   ▼
 [周期選択(select_period)]
 p:         usize
-secondary: Option<usize>
-svd_s:     Vec<f64>
-nc_svd:    usize
+secondary: Vec<usize>
+  │
+  ▼
+[位置シフト選択(select_shift)]
+y_shift: f64
+svd_s:   Vec<f64>
   │
   ├──────────────────────────────┐
   ▼                              │
-[行列折り畳み(reshape_matrix)]     │  svd_s, nc_svd は
-mat: Vec<Vec<f64>>  // P × n_c   │  select_period から直接渡す
+[行列折り畳み(reshape_matrix)]     │  svd_s は
+mat: Vec<Vec<f64>>  // P × n_c   │  select_shift から直接渡す
   │                              │
   ├─────────────┐                │
   ▼             ▼                │
@@ -663,7 +672,7 @@ samples: Vec<Vec<f64>>  // n_samples × horizon  ← 最終出力
 |--------|----------------|--------|------|
 | y | observed values | 観測値 | 入力の時系列データそのもの |
 | y_raw | raw observations | 生観測値 | 前処理前のデータ |
-| y_shift | location shift | ポジティブシフト量 | 全値を正にするために足す定数 |
+| y_shift | location shift | 位置シフト量 | 全値を正にし、行列をrank-1に近づけるために足す値 |
 | y_n | last observation | 最終観測値 | Branch 3で予測値として使う |
 | mat | reshaped matrix | 折り畳み行列 | y を P × n_c に整形した行列。行=位相、列=周期 |
 | L | Level | レベル | 各周期の合計値の時系列。「大局的な水準」 |
@@ -677,7 +686,7 @@ samples: Vec<Vec<f64>>  // n_samples × horizon  ← 最終出力
 | S_hist | historical Shape | 過去シェイプ | フェーズノイズ計算用の過去Shape履歴 |
 | R | residual matrix | 残差行列 | R[位相][周期] = (実際 − 典型) / 典型。「シェイプからのズレ」の記録 |
 | loo_resid | LOO residuals | LOO残差 | LWCP正規化済みの一個抜き交差検証残差 |
-| svd_s | singular values | 特異値ベクトル | BICのSVDで計算した特異値列。OptShrinkで使い回す |
+| svd_s | singular values | 特異値ベクトル | 位置シフト後の折り畳み行列の特異値列。OptShrinkで使う |
 
 ---
 

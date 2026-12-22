@@ -465,14 +465,8 @@ fn ridge_sa(
 
 // ── Period selection ───────────────────────────────────────────────────────
 
-/// Returns (P, secondary_periods, primary_period, calendar_periods, svd_s, nc_svd).
-/// svd_s and nc_svd are the singular values and n_complete from the winning candidate's
-/// period-folded matrix, reused by optshrink to avoid a second SVD ("One SVD" principle).
-fn select_period(
-    y: &[f64],
-    n: usize,
-    frequency: &Freq,
-) -> (usize, Vec<usize>, usize, Vec<usize>, Vec<f64>, usize) {
+/// Returns (P, secondary_periods, primary_period, calendar_periods).
+fn select_period(y: &[f64], n: usize, frequency: &Freq) -> (usize, Vec<usize>, usize, Vec<usize>) {
     let period = get_period(frequency);
     let cal = get_periods(frequency);
 
@@ -505,32 +499,89 @@ fn select_period(
     let bic_null = ln((rss_null / t_max as f64).max(EPS_LOG)) + ln(t_max as f64) / t_max as f64;
     let mut best_p = 1usize;
     let mut best_bic = bic_null;
-    let mut best_svd_s: Vec<f64> = alloc::vec![0.0];
-    let mut best_nc_svd: usize = 0;
 
     for &p_cand in &candidates {
         let nc = t_max / p_cand;
         if nc < MIN_COMPLETE {
             continue;
         }
-        let start = y_sel.len() - nc * p_cand;
-        let y_use = &y_sel[start..];
-        let mat_c: Vec<Vec<f64>> =
-            (0..p_cand).map(|ph| (0..nc).map(|ci| y_use[ci * p_cand + ph]).collect()).collect();
-        let s = svd::svdvals(&mat_c);
+        let s = svd::svdvals(&fold_series(&y_sel, p_cand, nc, 0.0));
         let rss1: f64 = s.iter().skip(1).map(|&v| v * v).sum();
         let t = (nc * p_cand) as f64;
         let bic = ln((rss1 / t).max(EPS_LOG)) + (p_cand + nc - 1) as f64 * ln(t) / t;
         if bic < best_bic {
             best_bic = bic;
             best_p = p_cand;
-            best_svd_s = s.iter().map(|&v| v * scale).collect();
-            best_nc_svd = nc;
         }
     }
 
     let secondary: Vec<usize> = cal.iter().copied().filter(|&p| p > best_p).collect();
-    (best_p, secondary, period, cal, best_svd_s, best_nc_svd)
+    (best_p, secondary, period, cal)
+}
+
+fn fold_series(y: &[f64], big_p: usize, nc: usize, shift: f64) -> Vec<Vec<f64>> {
+    let tail = &y[y.len() - nc * big_p..];
+    (0..big_p).map(|ph| (0..nc).map(|ci| tail[ci * big_p + ph] + shift).collect()).collect()
+}
+
+fn transpose_matrix(mat: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    (0..mat[0].len()).map(|c| mat.iter().map(|row| row[c]).collect()).collect()
+}
+
+fn select_shift(y: &[f64], big_p: usize) -> (f64, Vec<f64>) {
+    let std = slice_std(y);
+    let scale = if std < EPS { slice_mean(y).abs().max(1.0) } else { std };
+    let y_min = y.iter().cloned().fold(f64::INFINITY, f64::min);
+    let nc = (y.len() / big_p).min(MAX_COMPLETE);
+    if big_p < 2 || nc < MIN_COMPLETE {
+        return ((SHIFT_P1 * scale - y_min).max(0.0), vec![]);
+    }
+    let shifts: Vec<f64> = SHIFT_GRID.iter().map(|&c| (c * scale - y_min).max(0.0)).collect();
+
+    let base = fold_series(y, big_p, nc, shifts[0]);
+    let side = if nc >= big_p { base } else { transpose_matrix(&base) };
+    let width = side[0].len() as f64;
+    let sums: Vec<f64> = side.iter().map(|row| row.iter().sum()).collect();
+    let gram: Vec<Vec<f64>> = side
+        .iter()
+        .map(|a| side.iter().map(|b| a.iter().zip(b).map(|(x, y)| x * y).sum()).collect())
+        .collect();
+
+    let mut min_ratio = f64::INFINITY;
+    let mut residuals: Vec<f64> = shifts
+        .iter()
+        .map(|&k| {
+            let d = k - shifts[0];
+            let shifted: Vec<Vec<f64>> = gram
+                .iter()
+                .zip(&sums)
+                .map(|(row, a)| {
+                    row.iter().zip(&sums).map(|(g, b)| g + d * (a + b) + d * d * width).collect()
+                })
+                .collect();
+            let trace: f64 = shifted.iter().enumerate().map(|(i, row)| row[i]).sum();
+            let residual = (trace - svd::svdvals(&shifted)[0]).max(0.0);
+            min_ratio = min_ratio.min(if trace > 0.0 { residual / trace } else { 0.0 });
+            residual
+        })
+        .collect();
+    if min_ratio < GRAM_MIN_RATIO {
+        residuals = shifts
+            .iter()
+            .map(|&k| {
+                let s = svd::svdvals(&fold_series(y, big_p, nc, k));
+                s.iter().skip(1).map(|&v| v * v).sum()
+            })
+            .collect();
+    }
+
+    let mut best = 0;
+    for (i, &residual) in residuals.iter().enumerate() {
+        if residual < residuals[best] * (1.0 - SHIFT_TOLERANCE) {
+            best = i;
+        }
+    }
+    (shifts[best], svd::svdvals(&fold_series(y, big_p, nc, shifts[best])))
 }
 
 // ── Shape₂: MDL-gated prior shrinkage on Level series ─────────────────────
@@ -838,11 +889,8 @@ fn forecast_inner(
 
     let mut rng = Rng::new(seed);
 
-    // NaN linear interpolation + shift so all values >= 1
+    // NaN linear interpolation
     let mut y: Vec<f64> = interp_nan(y_raw);
-    let y_floor = y.iter().cloned().fold(f64::INFINITY, f64::min);
-    let y_shift = (1.0 - y_floor).max(1.0);
-    y.iter_mut().for_each(|v| *v += y_shift);
     let n = y.len();
 
     // Exog: NaN cleanup
@@ -855,8 +903,7 @@ fn forecast_inner(
     };
 
     // ── Period selection ────────────────────────────────────────────────
-    let (mut big_p, mut secondary, period, _cal, mut svd_s, mut nc_svd) =
-        select_period(&y, n, frequency);
+    let (mut big_p, mut secondary, period, _cal) = select_period(&y, n, frequency);
     let mut n_complete = n / big_p;
 
     // Fallback for too-short series
@@ -865,11 +912,9 @@ fn forecast_inner(
             big_p = 1;
             secondary.clear();
             n_complete = n;
-            svd_s = alloc::vec![0.0];
-            nc_svd = 0; // invalidate stale SVD
         }
         if n_complete < MIN_COMPLETE {
-            let fc_val = y[n - 1] - y_shift;
+            let fc_val = y[n - 1];
             let lookback = PHASE_NOISE_K.min(n);
             let diffs: Vec<f64> = y[n - lookback..].windows(2).map(|w| w[1] - w[0]).collect();
             let sigma = if diffs.is_empty() {
@@ -902,10 +947,11 @@ fn forecast_inner(
             big_p = 1;
             secondary.clear();
             n_complete = n;
-            svd_s = alloc::vec![0.0];
-            nc_svd = 0; // invalidate stale SVD
         }
     }
+
+    let (y_shift, svd_s) = select_shift(&y, big_p);
+    y.iter_mut().for_each(|v| *v += y_shift);
 
     // Cap history to MAX_COMPLETE periods
     if n_complete > MAX_COMPLETE {
@@ -927,10 +973,9 @@ fn forecast_inner(
     let l_raw: Vec<f64> =
         (0..n_complete).map(|ci| (0..big_p).map(|ph| mat[ph][ci]).sum()).collect();
 
-    // Gavish-Donoho optimal Frobenius shrinkage ("One SVD": reuse svd_s from select_period).
+    // Gavish-Donoho optimal Frobenius shrinkage.
     // l_raw is kept for phase-noise residuals (using shrunk l would bias residuals positive).
-    let shrink =
-        optshrink::optshrink_factor(&svd_s, big_p, if nc_svd > 0 { nc_svd } else { n_complete });
+    let shrink = optshrink::optshrink_factor(&svd_s, big_p, n_complete);
     let l: Vec<f64> = l_raw.iter().map(|&v| v * shrink).collect();
 
     // ── Shape estimation ────────────────────────────────────────────────
@@ -1494,34 +1539,93 @@ mod tests {
         }
     }
 
-    // select_period returns svd_s/nc_svd; optshrink is applied to l;
-    // l_raw (pre-shrinkage) is used for phase-noise residuals.
-    // We verify that: (a) select_period returns a non-trivial svd_s for a periodic series,
-    // (b) forecast still produces finite output.
     #[test]
-    fn select_period_returns_svd_and_l_raw_used() {
-        // Strong monthly signal → select_period should pick P=12, returning real svd_s.
-        use libm::sin;
-        let y: Vec<f64> = (0..144)
-            .map(|i| 100.0 + 20.0 * sin(i as f64 * core::f64::consts::PI * 2.0 / 12.0))
-            .collect();
-        let n = y.len();
-        let freq = Freq::Monthly;
-        // Shift y to be positive (mirrors forecast() preprocessing)
-        let y_shift = (1.0 - y.iter().cloned().fold(f64::INFINITY, f64::min)).max(1.0);
-        let y_shifted: Vec<f64> = y.iter().map(|&v| v + y_shift).collect();
-
-        let (p, _sec, _period, _cal, svd_s, nc_svd) = select_period(&y_shifted, n, &freq);
-        assert_eq!(p, 12, "expected P=12 for monthly series");
-        assert!(svd_s.len() >= 2, "svd_s should have ≥2 values for P=12");
-        assert!(svd_s[0] > svd_s[1], "svd_s should be descending");
-        assert!(nc_svd >= 3, "nc_svd should be >= MIN_COMPLETE");
-
-        // End-to-end: output must be finite.
-        let (samples, conf) = forecast(&y, &freq, 12, 50, 0, None, NoiseMode::Bootstrap).unwrap();
-        assert!(samples.iter().flat_map(|p| p.iter()).all(|v| v.is_finite()));
+    fn forecast_of_repeated_cycle_reports_no_rank1() {
+        let y: Vec<f64> =
+            (0..144).map(|i| 100.0 + 20.0 * sin(2.0 * PI * i as f64 / 12.0)).collect();
+        assert_eq!(select_period(&y, y.len(), &Freq::Monthly).0, 12);
+        let (samples, conf) =
+            forecast(&y, &Freq::Monthly, 12, 50, 0, None, NoiseMode::Bootstrap).unwrap();
+        assert!(samples.iter().flatten().all(|v| v.is_finite()));
         assert!(conf.rank1.is_none());
         assert_eq!(conf.n_c, Some(12));
+    }
+
+    fn generate_noise(n: usize, seed: u64) -> Vec<f64> {
+        let mut rng = Rng::new(seed);
+        (0..n).map(|_| rng.normal()).collect()
+    }
+
+    #[test]
+    fn select_shift_is_zero_for_multiplicative_series() {
+        let n = 24 * 60;
+        let y: Vec<f64> = generate_noise(n, 1)
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let level = 200.0 - 180.0 * i as f64 / n as f64;
+                level * (1.0 + 0.5 * sin(2.0 * PI * i as f64 / 24.0)) * (1.0 + 0.01 * e)
+            })
+            .collect();
+        assert_eq!(select_shift(&y, 24).0, 0.0);
+    }
+
+    #[test]
+    fn select_shift_is_large_for_additive_series() {
+        let n = 24 * 60;
+        let y: Vec<f64> = generate_noise(n, 2)
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                200.0 - 180.0 * i as f64 / n as f64 + 30.0 * sin(2.0 * PI * i as f64 / 24.0) + e
+            })
+            .collect();
+        let y_min = y.iter().cloned().fold(f64::INFINITY, f64::min);
+        assert!(select_shift(&y, 24).0 >= 3.0 * slice_std(&y) - y_min);
+    }
+
+    #[test]
+    fn select_shift_scales_with_series() {
+        for big_p in [1, 24] {
+            let y: Vec<f64> = generate_noise(24 * 40, 3)
+                .iter()
+                .enumerate()
+                .map(|(i, e)| 5.0 + 3.0 * sin(2.0 * PI * i as f64 / 24.0) + 0.5 * e)
+                .map(|v| v - 5.0)
+                .collect();
+            let shift = select_shift(&y, big_p).0;
+            assert!(shift > 0.0);
+            for a in [1e-3, 1e3] {
+                let scaled: Vec<f64> = y.iter().map(|&v| a * v).collect();
+                let ratio = select_shift(&scaled, big_p).0 / (a * shift);
+                assert!((ratio - 1.0).abs() < 1e-9, "big_p={big_p} a={a} ratio={ratio}");
+            }
+        }
+    }
+
+    #[test]
+    fn select_shift_matches_svd_choice_under_large_offset() {
+        for (big_p, cycles) in [(24, 60), (24, 10)] {
+            for offset in [0.0, -1e8] {
+                let y: Vec<f64> = generate_noise(big_p * cycles, 4)
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| offset + 30.0 * sin(2.0 * PI * i as f64 / 24.0) + e)
+                    .collect();
+                let (std, y_min) = (slice_std(&y), y.iter().cloned().fold(f64::INFINITY, f64::min));
+                let expected = SHIFT_GRID
+                    .iter()
+                    .map(|&c| (c * std - y_min).max(0.0))
+                    .map(|k| {
+                        let s = svd::svdvals(&fold_series(&y, big_p, cycles, k));
+                        (k, s[1..].iter().map(|v| v * v).sum::<f64>())
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .unwrap()
+                    .0;
+                assert_eq!(select_shift(&y, big_p).0, expected, "cycles={cycles} offset={offset}");
+            }
+        }
     }
 
     #[test]
@@ -1905,7 +2009,7 @@ mod tests {
 
         // Reference values: Python flaircast, seed=0, n_samples=500
         let py_mean =
-            [314.9, 327.3, 336.8, 341.3, 340.0, 333.7, 324.6, 315.4, 309.2, 307.9, 312.4, 321.9];
+            [315.6, 327.4, 336.4, 340.7, 339.5, 333.6, 324.8, 316.1, 310.2, 309.0, 313.2, 322.3];
 
         let (samples, _) =
             forecast(&y, &Freq::Monthly, 12, 500, 0, None, NoiseMode::Bootstrap).unwrap();
@@ -2114,50 +2218,25 @@ mod tests {
         assert_eq!(compute_support(&[f64::NAN; 3], 12), None);
     }
 
-    // Direct verification of the One-SVD principle.
-    // Cross-check svd_s returned by select_period against svdvals recomputed on the same matrix,
-    // confirming they come from a single SVD (no redundant recomputation).
-    // Also verifies that optshrink_factor is in (0, 1].
-    // shrink < 1.0 is not enforced here because it depends on signal strength vs. the
-    // Marchenko-Pastur threshold; a separate rank-1 spike test covers that case.
     #[test]
-    fn optshrink_uses_select_period_svd_one_svd_principle() {
+    fn select_shift_returns_singular_values_of_shifted_matrix() {
         use crate::optshrink::optshrink_factor;
 
-        let y: Vec<f64> =
-            (0..144).map(|i| 100.0 + 50.0 * sin(i as f64 * PI * 2.0 / 12.0)).collect();
-        let n = y.len();
-        let y_floor = y.iter().cloned().fold(f64::INFINITY, f64::min);
-        let y_shift = (1.0 - y_floor).max(1.0);
-        let y_shifted: Vec<f64> = y.iter().map(|&v| v + y_shift).collect();
-
-        let (big_p, _sec, _period, _cal, svd_s, nc_svd) =
-            select_period(&y_shifted, n, &Freq::Monthly);
-
-        assert_eq!(big_p, 12, "expect P=12 for monthly series");
-        assert!(svd_s.len() >= 2, "svd_s too short");
-        assert!(svd_s[0] >= svd_s[1], "svd_s must be descending");
+        let y: Vec<f64> = generate_noise(144, 5)
+            .iter()
+            .enumerate()
+            .map(|(i, e)| 100.0 + 50.0 * sin(i as f64 * PI * 2.0 / 12.0) + e)
+            .collect();
+        let (shift, svd_s) = select_shift(&y, 12);
+        let expected = svd::svdvals(&fold_series(&y, 12, 12, shift));
+        assert_eq!(svd_s.len(), expected.len());
+        for (i, (&a, &b)) in svd_s.iter().zip(&expected).enumerate() {
+            assert!((a - b).abs() < 1e-8, "svd_s[{i}]: {a} vs {b}");
+        }
 
         // shrink must be in (0, 1]
-        let shrink = optshrink_factor(&svd_s, big_p, nc_svd.max(MIN_COMPLETE));
+        let shrink = optshrink_factor(&svd_s, 12, 12);
         assert!(shrink > 0.0 && shrink <= 1.0, "shrink out of range: {shrink}");
-
-        // One SVD: svd_s from select_period must match svdvals computed directly on mat_c.
-        // Any divergence would indicate a second SVD was run on a different matrix.
-        let nc = n / big_p;
-        let start = y_shifted.len() - nc * big_p;
-        let y_use = &y_shifted[start..];
-        let mat_c: Vec<Vec<f64>> =
-            (0..big_p).map(|ph| (0..nc).map(|ci| y_use[ci * big_p + ph]).collect()).collect();
-        let svd_s2 = crate::svd::svdvals(&mat_c);
-
-        assert_eq!(svd_s.len(), svd_s2.len(), "svd_s length mismatch");
-        for (i, (&a, &b)) in svd_s.iter().zip(svd_s2.iter()).enumerate() {
-            assert!(
-                (a - b).abs() < 1e-8,
-                "svd_s[{i}]: select_period={a:.8} vs recomputed={b:.8} — One SVD principle violated"
-            );
-        }
 
         // Also confirm shrink < 1.0 for data with a strongly dominant rank-1 component
         // (BBP supercritical check). nc >> P keeps beta small, lowering the threshold.

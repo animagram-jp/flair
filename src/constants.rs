@@ -34,6 +34,11 @@ pub const DIFF_TARGET: bool = true;
 /// Number of recent periods used for Shape estimation.
 pub const SHAPE_K: usize = 2;
 
+pub(crate) const SHIFT_GRID: [f64; 7] = [0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0];
+pub(crate) const SHIFT_P1: f64 = 0.1;
+pub(crate) const SHIFT_TOLERANCE: f64 = 1e-9;
+pub(crate) const GRAM_MIN_RATIO: f64 = 1e-6;
+
 /// Number of recent periods used for the phase-noise residual matrix.
 pub const PHASE_NOISE_K: usize = 50;
 
