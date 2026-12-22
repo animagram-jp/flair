@@ -16,6 +16,8 @@ pub const EPS_WEIGHT: f64 = 1e-15;
 /// Floor for Shape proportions; keeps the multiplicative decomposition away from divide-by-zero.
 pub const EPS_SHAPE: f64 = 1e-6;
 
+pub(crate) const EPS_STD: f64 = 1e-12;
+
 /// Clip range for exp() in the inverse Box-Cox path (lam = 0).
 pub const BC_EXP_CLIP: f64 = 30.0;
 /// Minimum positive observations required to estimate Box-Cox lambda.
@@ -31,6 +33,11 @@ pub const DIFF_TARGET: bool = true;
 
 /// Number of recent periods used for Shape estimation.
 pub const SHAPE_K: usize = 2;
+
+pub(crate) const SHIFT_GRID: [f64; 7] = [0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0];
+pub(crate) const SHIFT_P1: f64 = 0.1;
+pub(crate) const SHIFT_TOLERANCE: f64 = 1e-9;
+pub(crate) const GRAM_MIN_RATIO: f64 = 1e-6;
 
 /// Number of recent periods used for the phase-noise residual matrix.
 pub const PHASE_NOISE_K: usize = 50;

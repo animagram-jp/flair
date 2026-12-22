@@ -70,12 +70,12 @@ let (bands, _) = forecast_quantiles(&y, &Freq::Monthly, 12, 200, 42, None, Noise
 
 **Common arguments**
 
-- **`y: &[f64]`** — Observed values as a flat, equally-spaced 1-D array. No timestamps; the interval is given separately via `freq`.
+- **`y: &[f64]`** — Observed values as a flat, equally-spaced 1-D array. No timestamps; the interval is given separately via `freq`. `NaN` is interpolated; infinite values return `Error::InvalidInput`.
 - **`freq: &Freq`** — Observation interval enum. Construct via `Freq::hourly(1)`, `Freq::Daily`, `Freq::Monthly`, etc.
 - **`horizon: usize`** — Number of steps ahead to forecast.
 - **`n_samples: usize`** — Number of Monte-Carlo sample paths (accuracy vs. speed trade-off).
 - **`seed: u64`** — RNG seed for reproducibility. Pass `seed_from_time()` for non-deterministic output.
-- **`covariates: Option<(&[f64], &[f64])>`** — Optional exogenous variables `(x_historical, x_future)` in row-major layout. `x_historical` length must be a multiple of `y.len()`; `x_future` length must equal `horizon * k` where `k` is the number of covariate columns.
+- **`covariates: Option<(&[f64], &[f64])>`** — Optional exogenous variables `(x_historical, x_future)` in row-major layout. `x_historical` length must be a multiple of `y.len()`; `x_future` length must equal `horizon * k` where `k` is the number of covariate columns. Infinite values return `Error::InvalidInput`.
 - **`noise_mode: NoiseMode`** — Level noise sampling model. See [`NoiseMode`](#noisemode) below.
 
 | Fn | Parameter | Output | Description |
@@ -134,16 +134,16 @@ Run: `cargo run --example forecast_validation --release`
 
 | dataset | freq | obs | horizon | rank1 | MAE | RMSE | MAPE | MASE |
 |---------|------|-----|---------|-------|-----|------|------|------|
-| air_passengers | M | 144 | 12 | 0.992 | 11.50 | 16.48 | 2.66% | 0.55 |
-| nottem | M | 240 | 12 | 0.313 | 1.66 | 2.19 | 3.86% | 0.38 |
-| noaa_temp_monthly | M | 1,740 | 12 | 0.832 | 0.11 | 0.12 | 36.19% | 1.23 |
-| sunspot_year | A | 289 | 10 | n/a | 35.28 | 39.31 | 95.01% | 2.19 |
-| noaa_temp_annual | A | 145 | 10 | n/a | 0.18 | 0.21 | 33.42% | 2.17 |
-| japan_demand_tokyo | H | 70,128 | 24 | 0.729 | 1856.45 | 2137.50 | 5.58% | 1.47 |
+| air_passengers | M | 144 | 12 | 0.992 | 9.77 | 14.95 | 2.27% | 0.46 |
+| nottem | M | 240 | 12 | 0.313 | 1.69 | 2.16 | 3.91% | 0.39 |
+| noaa_temp_monthly | M | 1,740 | 12 | 0.832 | 0.11 | 0.13 | 36.05% | 1.23 |
+| sunspot_year | A | 289 | 10 | n/a | 35.23 | 39.23 | 94.94% | 2.19 |
+| noaa_temp_annual | A | 145 | 10 | n/a | 0.19 | 0.22 | 34.83% | 2.26 |
+| japan_demand_tokyo | H | 70,128 | 24 | 0.729 | 910.74 | 1154.30 | 2.40% | 0.72 |
 | elec_japan | A | 34 | 5 | n/a | 220.06 | 262.78 | 2.81% | 1.33 |
 | elec_usa | A | 34 | 5 | n/a | 298.74 | 331.71 | 2.38% | 1.40 |
 | elec_germany | A | 34 | 5 | n/a | 415.22 | 475.72 | 6.35% | 4.21 |
-| elec_china | A | 34 | 5 | n/a | 109.65 | 146.13 | 2.10% | 0.77 |
+| elec_china | A | 34 | 5 | n/a | 109.68 | 146.15 | 2.10% | 0.77 |
 
 rank1: `n/a` = annual series (period=1, no intra-period structure).
 
@@ -195,7 +195,7 @@ Rust (this crate, via `cargo test`):
 The unit test `flair::tests::lwcp_vs_python_reference` in `src/flair.rs` runs
 the same series (y = 100 + 1.5*t + 20*sin(2*pi*t/12), monthly, 144 points,
 seed=0, n_samples=500) and asserts the mean forecast is within +-15 of the
-flaircast 0.6.1 reference values recorded in the test.
+flaircast reference values recorded in the test.
 
 
 ---
@@ -230,12 +230,12 @@ let (bands, _) = forecast_quantiles(&y, &Freq::Monthly, 12, 200, 42, None, Noise
 
 **共通引数**
 
-- **`y: &[f64]`** — 時系列の観測値のみを等間隔で並べた1次元配列。日時情報は含まない。間隔は `freq` で別途指定する。
+- **`y: &[f64]`** — 時系列の観測値のみを等間隔で並べた1次元配列。日時情報は含まない。間隔は `freq` で別途指定する。`NaN`は補間し、無限大は`Error::InvalidInput`を返す。
 - **`freq: &Freq`** — 観測間隔を表すenum。`Freq::hourly(1)`・`Freq::Daily`・`Freq::Monthly` などで構築する。
 - **`horizon: usize`** — 何ステップ先まで予測するか。
 - **`n_samples: usize`** — モンテカルロサンプルパス本数（精度と速度のトレードオフ）。
 - **`seed: u64`** — 乱数シード（再現性のため）。非決定的な出力が必要な場合は `seed_from_time()` を渡す。
-- **`covariates: Option<(&[f64], &[f64])>`** — 外生変数 `(x_historical, x_future)` をrow-majorで渡すオプション。`x_historical` の長さは `y.len()` の倍数、`x_future` の長さは `horizon * k`（k=列数）でなければならない。
+- **`covariates: Option<(&[f64], &[f64])>`** — 外生変数 `(x_historical, x_future)` をrow-majorで渡すオプション。`x_historical` の長さは `y.len()` の倍数、`x_future` の長さは `horizon * k`（k=列数）でなければならない。無限大は`Error::InvalidInput`を返す。
 - **`noise_mode: NoiseMode`** — Level のノイズサンプリングモデル。下記 [`NoiseMode`](#noisemode-1) 参照。
 
 | 関数名 | 引数 | 戻り値 | 説明 |
@@ -294,16 +294,16 @@ NoiseMode::default()          // Bootstrap と同じ
 
 | データセット | 頻度 | 観測数 | horizon | rank1 | MAE | RMSE | MAPE | MASE |
 |------------|------|--------|---------|-------|-----|------|------|------|
-| air_passengers | 月次 | 144 | 12 | 0.992 | 11.50 | 16.48 | 2.66% | 0.55 |
-| nottem | 月次 | 240 | 12 | 0.313 | 1.66 | 2.19 | 3.86% | 0.38 |
-| noaa_temp_monthly | 月次 | 1,740 | 12 | 0.832 | 0.11 | 0.12 | 36.19% | 1.23 |
-| sunspot_year | 年次 | 289 | 10 | n/a | 35.28 | 39.31 | 95.01% | 2.19 |
-| noaa_temp_annual | 年次 | 145 | 10 | n/a | 0.18 | 0.21 | 33.42% | 2.17 |
-| japan_demand_tokyo | 時次 | 70,128 | 24 | 0.729 | 1856.45 | 2137.50 | 5.58% | 1.47 |
+| air_passengers | 月次 | 144 | 12 | 0.992 | 9.77 | 14.95 | 2.27% | 0.46 |
+| nottem | 月次 | 240 | 12 | 0.313 | 1.69 | 2.16 | 3.91% | 0.39 |
+| noaa_temp_monthly | 月次 | 1,740 | 12 | 0.832 | 0.11 | 0.13 | 36.05% | 1.23 |
+| sunspot_year | 年次 | 289 | 10 | n/a | 35.23 | 39.23 | 94.94% | 2.19 |
+| noaa_temp_annual | 年次 | 145 | 10 | n/a | 0.19 | 0.22 | 34.83% | 2.26 |
+| japan_demand_tokyo | 時次 | 70,128 | 24 | 0.729 | 910.74 | 1154.30 | 2.40% | 0.72 |
 | elec_japan | 年次 | 34 | 5 | n/a | 220.06 | 262.78 | 2.81% | 1.33 |
 | elec_usa | 年次 | 34 | 5 | n/a | 298.74 | 331.71 | 2.38% | 1.40 |
 | elec_germany | 年次 | 34 | 5 | n/a | 415.22 | 475.72 | 6.35% | 4.21 |
-| elec_china | 年次 | 34 | 5 | n/a | 109.65 | 146.13 | 2.10% | 0.77 |
+| elec_china | 年次 | 34 | 5 | n/a | 109.68 | 146.15 | 2.10% | 0.77 |
 
 rank1: `n/a` = 年次系列（period=1、周期内構造なし）。
 
