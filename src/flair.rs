@@ -377,6 +377,11 @@ fn slice_mean(v: &[f64]) -> f64 {
     v.iter().sum::<f64>() / v.len() as f64
 }
 
+fn slice_std(v: &[f64]) -> f64 {
+    let mean = slice_mean(v);
+    sqrt(slice_mean(&v.iter().map(|&x| pow(x - mean, 2.0)).collect::<Vec<_>>()))
+}
+
 // ── Ridge with Soft-Average GCV ────────────────────────────────────────────
 //
 // Returns (beta [nf], loo_residuals [n_train], gcv_min, vt [k x nf], s [k], d_avg [k]).
@@ -483,12 +488,21 @@ fn select_period(
 
     let min_cand = *candidates.iter().min().unwrap();
     let t_max = n.min(MAX_COMPLETE * min_cand);
-    let y_sel = &y[y.len().saturating_sub(t_max)..];
+    let window = &y[y.len().saturating_sub(t_max)..];
+    let std = slice_std(window);
+    let peak = window.iter().fold(0.0f64, |acc, &v| acc.max(v.abs()));
+    let scale = if std > EPS_STD * peak {
+        std
+    } else {
+        candidates.clear();
+        1.0
+    };
+    let y_sel: Vec<f64> = window.iter().map(|&v| v / scale).collect();
 
     // P=1 null: mean + noise, 1 parameter
-    let mean = slice_mean(y_sel);
+    let mean = slice_mean(&y_sel);
     let rss_null: f64 = y_sel.iter().map(|&v| pow(v - mean, 2.0)).sum();
-    let bic_null = t_max as f64 * ln((rss_null / t_max as f64).max(EPS_LOG)) + ln(t_max as f64);
+    let bic_null = ln((rss_null / t_max as f64).max(EPS_LOG)) + ln(t_max as f64) / t_max as f64;
     let mut best_p = 1usize;
     let mut best_bic = bic_null;
     let mut best_svd_s: Vec<f64> = alloc::vec![0.0];
@@ -506,11 +520,11 @@ fn select_period(
         let s = svd::svdvals(&mat_c);
         let rss1: f64 = s.iter().skip(1).map(|&v| v * v).sum();
         let t = (nc * p_cand) as f64;
-        let bic = t * ln((rss1 / t).max(EPS_LOG)) + (p_cand + nc - 1) as f64 * ln(t);
+        let bic = ln((rss1 / t).max(EPS_LOG)) + (p_cand + nc - 1) as f64 * ln(t) / t;
         if bic < best_bic {
             best_bic = bic;
             best_p = p_cand;
-            best_svd_s = s;
+            best_svd_s = s.iter().map(|&v| v * scale).collect();
             best_nc_svd = nc;
         }
     }
@@ -1408,6 +1422,38 @@ mod tests {
             .collect();
         let (p, ..) = select_period(&y, y.len(), &Freq::Secondly(10));
         assert_eq!(p, 360);
+    }
+
+    #[test]
+    fn select_period_is_invariant_to_units() {
+        let n = 2000;
+        let mut rng = Rng::new(42);
+        for case in 0..60 {
+            let (daily, weekly) = (3.0 * rng.next_f64(), 3.0 * rng.next_f64());
+            let noise = 0.1 + 1.4 * rng.next_f64();
+            let y: Vec<f64> = (0..n)
+                .map(|i| {
+                    let weekend = if (i / 24) % 7 >= 5 { weekly } else { 0.0 };
+                    20.0 + daily * sin(2.0 * PI * i as f64 / 24.0) + weekend + noise * rng.normal()
+                })
+                .collect();
+            let select = |a: f64| {
+                let scaled: Vec<f64> = y.iter().map(|&v| a * v).collect();
+                select_period(&scaled, n, &Freq::Hourly(1)).0
+            };
+            let expected = select(1.0);
+            for a in [1e-4, 1e-2, 1e2, 1e4] {
+                assert_eq!(select(a), expected, "case={case} a={a}");
+            }
+        }
+    }
+
+    #[test]
+    fn select_period_finds_no_period_in_constant_series() {
+        for c in [0.1, 1.1, 7.3] {
+            let y = vec![c; 1440];
+            assert_eq!(select_period(&y, y.len(), &Freq::Hourly(1)).0, 1, "c={c}");
+        }
     }
 
     // select_period returns svd_s/nc_svd; optshrink is applied to l;

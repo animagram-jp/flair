@@ -108,7 +108,9 @@ FLAIRはrank-1（一番重要な層だけ）でLevelとShapeを表現します�
 ---
 BICの式
 
-$$P^* = \arg\min_{P_c \in \{1\} \cup \mathcal{C}} \Big[ n \log\!\big(\text{RSS}(P_c) / n\big) + k(P_c) \log n \Big]$$
+$$P^* = \arg\min_{P_c \in \{1\} \cup \mathcal{C}} \Big[ \log\!\big(\text{RSS}(P_c) / n\big) + k(P_c) \log n / n \Big]$$
+
+候補ごとに使える観測数$n$が異なるため、BICは1観測あたりの値(BIC / n)で比較する。系列は評価の前に標準偏差で割り、選択がデータの単位に依存しないようにする。定数系列はP=1とする。
 
 パラメータ数 $k(P_c)$：
 - $P_c \geq 2$ の場合：$k(P_c) = P_c + n_c - 1$（Shape の P 個 ＋ Level 系列の $n_c - 1$ 自由度）
@@ -118,8 +120,8 @@ $$P^* = \arg\min_{P_c \in \{1\} \cup \mathcal{C}} \Big[ n \log\!\big(\text{RSS}(
 
 各候補PのBIC（具体例）：
 
-P=24のBIC  = n × log(RSS₁(P=24) / n) + (24 + n_c - 1) × log(n)
-P=168のBIC = n × log(RSS₁(P=168) / n) + (168 + n_c - 1) × log(n)
+P=24のBIC  = log(RSS₁(P=24) / n) + (24 + n_c - 1) × log(n) / n
+P=168のBIC = log(RSS₁(P=168) / n) + (168 + n_c - 1) × log(n) / n
 
 P=168は残差が小さくなりやすい（週パターンまで捉えられる）が、パラメータ数が多い分罰則も大きい。この天秤でどちらが良いか決まります。
 
@@ -128,7 +130,7 @@ P=1 nullモデル
 
 「そもそも周期性がない」という仮説も候補に入れます：
 
-P=1のBIC = n × log(Var(y)) + 1 × log(n)
+P=1のBIC = log(Var(y)) + 1 × log(n) / n
 
 「ただの平均+ノイズ」モデル（k=1）。これより良いPが見つからなければ周期性なしと判断し、Branch 2（生系列Ridge）に移行します。
 
