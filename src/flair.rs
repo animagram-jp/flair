@@ -585,6 +585,44 @@ fn compute_shape2(l: &[f64], cp: usize, n_complete: usize) -> Option<Vec<f64>> {
 // mat: [P][n_complete]  – phase × period matrix
 // Returns (S_forecast [m][P], S_hist [n_complete][P], m).
 
+fn minimize_window(variogram: &[f64]) -> usize {
+    let (mut best_k, mut best_error) = (1, f64::INFINITY);
+    let (mut sum, mut weighted) = (0.0, 0.0);
+    for (i, &d) in variogram.iter().enumerate() {
+        let k = (i + 1) as f64;
+        let error = (sum + d) / k - (k * sum - weighted) / (k * k);
+        if error < best_error {
+            (best_k, best_error) = (i + 1, error);
+        }
+        sum += d;
+        weighted += k * d;
+    }
+    best_k
+}
+
+fn select_window(mat: &[Vec<f64>], n_complete: usize) -> usize {
+    let cycles: Vec<Vec<f64>> = (0..n_complete)
+        .filter_map(|ci| {
+            let total: f64 = mat.iter().map(|row| row[ci]).sum();
+            (total > EPS).then(|| mat.iter().map(|row| row[ci] / total).collect())
+        })
+        .collect();
+    if cycles.len() < MIN_COMPLETE {
+        return SHAPE_K.min(n_complete);
+    }
+    let variogram: Vec<f64> = (1..=PHASE_NOISE_K.min(cycles.len() - 1))
+        .map(|lag| {
+            let distances: Vec<f64> = cycles
+                .iter()
+                .zip(&cycles[lag..])
+                .map(|(a, b)| a.iter().zip(b).map(|(x, y)| (y - x) * (y - x)).sum())
+                .collect();
+            slice_mean(&distances)
+        })
+        .collect();
+    minimize_window(&variogram)
+}
+
 fn estimate_shape(
     mat: &[Vec<f64>],
     n_complete: usize,
@@ -593,7 +631,7 @@ fn estimate_shape(
     _l: &[f64],
     horizon: usize,
 ) -> (Vec<Vec<f64>>, Vec<Vec<f64>>, usize) {
-    let k = SHAPE_K.min(n_complete);
+    let k = select_window(mat, n_complete);
     let mut s_global = vec![0.0f64; big_p];
     for ph in 0..big_p {
         let props: Vec<f64> = (n_complete - k..n_complete)
@@ -1170,15 +1208,10 @@ fn forecast_inner(
         })
         .collect();
 
-    // James-Stein per-phase bias shrinkage (posterior-mean toward zero)
-    if k_r >= 4 {
-        for r_row in r_mat.iter_mut().take(big_p) {
+    if k_r >= 2 {
+        for r_row in &mut r_mat {
             let mean = slice_mean(r_row);
-            let var = r_row.iter().map(|&v| pow(v - mean, 2.0)).sum::<f64>() / (k_r - 1) as f64;
-            let se_sq = var / k_r as f64;
-            let noise_fraction = (se_sq / (mean * mean + se_sq + EPS)).clamp(0.0, 1.0);
-            let shrink = mean * noise_fraction;
-            r_row.iter_mut().for_each(|v| *v -= shrink);
+            r_row.iter_mut().for_each(|v| *v -= mean);
         }
     }
 
@@ -1856,7 +1889,7 @@ mod tests {
         ]
     }
 
-    /// Regression test against Python flaircast 0.6.1 forecast(seed=0, n_samples=500).
+    /// Regression test against Python flaircast forecast(seed=0, n_samples=500).
     /// Tolerance +-15 (~6% of the series range ~250); kept loose because sampling is stochastic.
     #[test]
     fn lwcp_vs_python_reference() {
@@ -1865,9 +1898,9 @@ mod tests {
             .map(|i| 100.0 + 1.5 * i as f64 + 20.0 * sin(2.0 * PI * i as f64 / 12.0))
             .collect();
 
-        // Reference values: Python flaircast 0.6.1, seed=0, n_samples=500
+        // Reference values: Python flaircast, seed=0, n_samples=500
         let py_mean =
-            [310.5, 329.0, 343.2, 350.0, 348.1, 338.7, 325.0, 311.3, 301.9, 300.0, 306.8, 321.0];
+            [314.9, 327.3, 336.8, 341.3, 340.0, 333.7, 324.6, 315.4, 309.2, 307.9, 312.4, 321.9];
 
         let (samples, _) =
             forecast(&y, &Freq::Monthly, 12, 500, 0, None, NoiseMode::Bootstrap).unwrap();
@@ -1932,11 +1965,9 @@ mod tests {
     // #14: Unit-test that estimate_shape computes the Frozen Shape correctly.
     // - s_global sums to ≈ 1 (probability simplex)
     // - all elements non-negative
-    // - SHAPE_K=2 means only the last 2 periods are used (verified against hand-calculated values)
     #[test]
     fn estimate_shape_unit() {
         // mat[ph][ci]: P=3, n_complete=3
-        // SHAPE_K=2 → only ci=1,2 (last 2 periods) are used
         let mat: Vec<Vec<f64>> = vec![
             vec![10.0, 1.0, 4.0], // ph=0
             vec![20.0, 2.0, 5.0], // ph=1
@@ -1963,14 +1994,8 @@ mod tests {
             assert!((sum - 1.0).abs() < 1e-10, "s_hist sum={sum}");
         }
 
-        // SHAPE_K=2: mean of within-period proportions for ci=1,2
-        // ci=1: totals=6, props=[1/6, 2/6, 3/6]
         // ci=2: totals=15, props=[4/15, 5/15, 6/15]
-        let p0 = (1.0 / 6.0 + 4.0 / 15.0) / 2.0;
-        let p1 = (2.0 / 6.0 + 5.0 / 15.0) / 2.0;
-        let p2 = (3.0 / 6.0 + 6.0 / 15.0) / 2.0;
-        let psum = p0 + p1 + p2;
-        let want = [p0 / psum, p1 / psum, p2 / psum];
+        let want = [4.0 / 15.0, 5.0 / 15.0, 6.0 / 15.0];
         for (i, (&got, &exp)) in s_fc[0].iter().zip(want.iter()).enumerate() {
             assert!((got - exp).abs() < 1e-10, "s_global[{i}]: got={got:.6} want={exp:.6}");
         }
@@ -1981,6 +2006,47 @@ mod tests {
                 assert!((g - e).abs() < 1e-12, "s_hist != s_global");
             }
         }
+    }
+
+    fn fold_drifting_shape(noise: f64, drift: f64, cycles: usize) -> Vec<Vec<f64>> {
+        let big_p = 24;
+        let mut rng = Rng::new(3);
+        let mut shape: Vec<f64> =
+            (0..big_p).map(|ph| 10.0 + 3.0 * sin(2.0 * PI * ph as f64 / 24.0)).collect();
+        let mut mat = vec![vec![]; big_p];
+        for _ in 0..cycles {
+            for (row, s) in mat.iter_mut().zip(shape.iter_mut()) {
+                *s += drift * rng.normal();
+                row.push(*s + noise * rng.normal());
+            }
+        }
+        mat
+    }
+
+    #[test]
+    fn minimize_window_matches_theory_on_linear_variogram() {
+        for ratio in [0.5, 4.0, 16.0, 48.0, 200.0] {
+            let variogram: Vec<f64> = (1..=PHASE_NOISE_K).map(|h| 2.0 * ratio + h as f64).collect();
+            let theory = sqrt(3.0 * ratio + 0.5);
+            let k = minimize_window(&variogram) as f64;
+            assert!((k - theory).abs() <= 1.0, "ratio={ratio} k={k} theory={theory}");
+        }
+    }
+
+    #[test]
+    fn select_window_is_long_for_stable_shape() {
+        let k = select_window(&fold_drifting_shape(0.3, 0.0, 200), 200);
+        assert!(k >= PHASE_NOISE_K - 10, "k={k}");
+    }
+
+    #[test]
+    fn select_window_is_one_cycle_for_noiseless_drift() {
+        assert_eq!(select_window(&fold_drifting_shape(0.0, 0.1, 40), 40), 1);
+    }
+
+    #[test]
+    fn select_window_keeps_default_below_three_cycles() {
+        assert_eq!(select_window(&fold_drifting_shape(0.3, 0.1, 2), 2), SHAPE_K);
     }
 
     // #21: Regression test for the +inf clip direction.

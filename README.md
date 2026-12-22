@@ -195,7 +195,7 @@ Rust (this crate, via `cargo test`):
 The unit test `flair::tests::lwcp_vs_python_reference` in `src/flair.rs` runs
 the same series (y = 100 + 1.5*t + 20*sin(2*pi*t/12), monthly, 144 points,
 seed=0, n_samples=500) and asserts the mean forecast is within +-15 of the
-flaircast 0.6.1 reference values recorded in the test.
+flaircast reference values recorded in the test.
 
 
 ---

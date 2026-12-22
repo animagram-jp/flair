@@ -36,7 +36,13 @@
 
 以下の二項対立概念で、時系列データを単純化する
 - level: 傾向。データの初めから終わりまでを貫く一過性のファンクション。
-- shape: 周期。季節とも言う。flairでは、このShapeをグローバルに1つだけ（最近K=2周期の平均）に固定(frozen shapeと呼称)する。
+- shape: 周期。季節とも言う。flairでは、このShapeをグローバルに1つだけ（直近K周期の平均）に固定(frozen shapeと呼称)する。
+
+Kは系列ごとに選ぶ。周期$c$の比率を$p_c$とし、バリオグラム$D_h = \mathrm{mean}_c \lVert p_c - p_{c-h} \rVert^2$から、直近K周期の平均で次の周期を予測したときの誤差$B(K)$を求め、最小になるKを使う。
+
+$$B(K) = \frac{1}{K} \sum_{k=1}^{K} D_k - \frac{1}{K^2} \sum_{d=1}^{K-1} (K - d) D_d$$
+
+形が安定した系列では長い窓、形が動き続ける系列では短い窓になる。Kの上限は`PHASE_NOISE_K = 50`、使える周期が3未満なら`SHAPE_K = 2`とする。
 
 ## 2. Period
 
@@ -466,21 +472,11 @@ R[phase][period] = (実際 - 典型) / 典型
 という不自然なシナリオが混入します。
 
 ---
-James-Steinバイアス補正（0.6.0追加）
+残差の中心化
 
-残差行列Rの各位相の平均（phase_mean）は、本来ゼロに近いはずです。Shapeが正確に推定できていれば残差の平均はゼロになるはずなので。
+残差行列Rの各位相の平均(phase_mean)は、直近50周期の平均Shapeと固定したShapeの差を表す。残すと、選んだKとは別のShapeがノイズの層から予測に混ざるため、位相ごとに平均を全て引く。
 
-でも実際にはサンプリングノイズでゼロからズレます。このズレを無条件に信用するのは良くない。
-
-James-Steinの posterior-mean 縮小：
-
-補正後の残差 = R - phase_mean × noise_fraction
-
-noise_fraction = se² / (phase_mean² + se²)
-
-- `se`（標準誤差）= 各位相の残差の標準偏差 / √K（K = `_PHASE_NOISE_K` = 50）
-- phase_mean が se より十分大きい → noise_fractionが小さい → ほぼ補正しない（信号として信頼）
-- phase_mean が se と同程度 → noise_fractionが大きい → ゼロに引き寄せる（ノイズとみなす）
+補正後の残差 = R - phase_mean
 
 ---
 ホライズン適応デフレーション（0.6.0追加）
@@ -672,7 +668,7 @@ samples: Vec<Vec<f64>>  // n_samples × horizon  ← 最終出力
 | L_hat / L̂ | predicted Level | レベル予測値 | Ridgeが予測した将来のLevel |
 | L_paths | Level sample paths | レベル・サンプルパス | n_samples × m の行列。200通りのLevel将来シナリオ |
 | S | Shape | シェイプ | 1周期内の配分パターン。長さPのベクトル。全要素の和=1 |
-| S_forecast | forecast Shape | 予測用シェイプ | 将来予測に適用するfrozen shape（直近K=2周期の平均） |
+| S_forecast | forecast Shape | 予測用シェイプ | 将来予測に適用するfrozen shape（直近K周期の平均） |
 | S_hist | historical Shape | 過去シェイプ | フェーズノイズ計算用の過去Shape履歴 |
 | R | residual matrix | 残差行列 | R[位相][周期] = (実際 − 典型) / 典型。「シェイプからのズレ」の記録 |
 | loo_resid | LOO residuals | LOO残差 | LWCP正規化済みの一個抜き交差検証残差 |
@@ -730,7 +726,7 @@ samples: Vec<Vec<f64>>  // n_samples × horizon  ← 最終出力
 | `_MIN_POSITIVE_FOR_BC` | 10 | Box-Cox変換を適用するのに必要な正値観測数の最小値。未満ならλ=1（変換なし） |
 | `_BC_EXP_CLIP` | 30 | 逆Box-Cox変換の指数のクリップ上限。極端な値でのオーバーフロー防止 |
 | `_PHASE_NOISE_K` | 50 | フェーズノイズ計算に使う直近周期数のウィンドウ幅 |
-| `_SHAPE_K` (K=2) | 2 | frozen shape計算に使う直近周期数 |
+| `_SHAPE_K` | 2 | 使える周期が3未満のとき、frozen shape計算に使う直近周期数 |
 | `_N_ALPHAS` | 25 | Soft-Average GCVで試すα候補の数（10⁻⁴〜10⁴の対数等間隔） |
 
 ---
