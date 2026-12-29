@@ -7,8 +7,8 @@
 ## Logic Flow
 
 1. 学習フェーズ: 過去データ
-  ↓ 前処理（ポジティブシフト）
   ↓ P選択（BIC）
+  ↓ 位置シフト選択（rank-1残差）
   ↓ 行列折り畳み → Level × Shape分解
   ↓ OptShrink → Levelのノイズ補正
   ↓ Box-Cox変換 + NLinearセンタリング
@@ -36,7 +36,13 @@
 
 以下の二項対立概念で、時系列データを単純化する
 - level: 傾向。データの初めから終わりまでを貫く一過性のファンクション。
-- shape: 周期。季節とも言う。flairでは、このShapeをグローバルに1つだけ（最近K=2周期の平均）に固定(frozen shapeと呼称)する。
+- shape: 周期。季節とも言う。flairでは、このShapeをグローバルに1つだけ（直近K周期の平均）に固定(frozen shapeと呼称)する。
+
+Kは系列ごとに選ぶ。周期$c$の比率を$p_c$とし、バリオグラム$D_h = \mathrm{mean}_c \lVert p_c - p_{c-h} \rVert^2$から、直近K周期の平均で次の周期を予測したときの誤差$B(K)$を求め、最小になるKを使う。
+
+$$B(K) = \frac{1}{K} \sum_{k=1}^{K} D_k - \frac{1}{K^2} \sum_{d=1}^{K-1} (K - d) D_d$$
+
+形が安定した系列では長い窓、形が動き続ける系列では短い窓になる。Kの上限は`PHASE_NOISE_K = 50`、使える周期が3未満なら`SHAPE_K = 2`とする。
 
 ## 2. Period
 
@@ -108,7 +114,9 @@ FLAIRはrank-1（一番重要な層だけ）でLevelとShapeを表現します�
 ---
 BICの式
 
-$$P^* = \arg\min_{P_c \in \{1\} \cup \mathcal{C}} \Big[ n \log\!\big(\text{RSS}(P_c) / n\big) + k(P_c) \log n \Big]$$
+$$P^* = \arg\min_{P_c \in \{1\} \cup \mathcal{C}} \Big[ \log\!\big(\text{RSS}(P_c) / n\big) + k(P_c) \log n / n \Big]$$
+
+候補ごとに使える観測数$n$が異なるため、BICは1観測あたりの値(BIC / n)で比較する。系列は評価の前に標準偏差で割り、選択がデータの単位に依存しないようにする。定数系列はP=1とする。
 
 パラメータ数 $k(P_c)$：
 - $P_c \geq 2$ の場合：$k(P_c) = P_c + n_c - 1$（Shape の P 個 ＋ Level 系列の $n_c - 1$ 自由度）
@@ -118,8 +126,8 @@ $$P^* = \arg\min_{P_c \in \{1\} \cup \mathcal{C}} \Big[ n \log\!\big(\text{RSS}(
 
 各候補PのBIC（具体例）：
 
-P=24のBIC  = n × log(RSS₁(P=24) / n) + (24 + n_c - 1) × log(n)
-P=168のBIC = n × log(RSS₁(P=168) / n) + (168 + n_c - 1) × log(n)
+P=24のBIC  = log(RSS₁(P=24) / n) + (24 + n_c - 1) × log(n) / n
+P=168のBIC = log(RSS₁(P=168) / n) + (168 + n_c - 1) × log(n) / n
 
 P=168は残差が小さくなりやすい（週パターンまで捉えられる）が、パラメータ数が多い分罰則も大きい。この天秤でどちらが良いか決まります。
 
@@ -128,9 +136,21 @@ P=1 nullモデル
 
 「そもそも周期性がない」という仮説も候補に入れます：
 
-P=1のBIC = n × log(Var(y)) + 1 × log(n)
+P=1のBIC = log(Var(y)) + 1 × log(n) / n
 
 「ただの平均+ノイズ」モデル（k=1）。これより良いPが見つからなければ周期性なしと判断し、Branch 2（生系列Ridge）に移行します。
+
+---
+位置シフト
+
+Box-Cox変換と比率の計算には正の値が必要なため、系列に定数$k$を足す。$k$は折り畳んだ行列がrank-1(Level × Shape)に最も近くなる値を候補から選ぶ。
+
+$$k = \max(c \cdot \mathrm{std}(y) - \min(y),\ 0), \quad c \in \{0.01, 0.03, 0.1, 0.3, 1, 3, 10\}$$
+
+- 振幅がLevelに比例する乗法的な系列では$k$が0に近く、振幅が一定の加法的な系列では$k$が大きくなる。
+- 候補はデータの標準偏差に比例するので、$a \cdot y$のシフトは$y$のシフトの$a$倍になる。
+- 周期はシフト前の系列で選び、シフトはDoFガードの後に決まったPに対して選ぶ。P=1では$c = 0.1$とする。
+- rank-1残差は$\lVert A \rVert_F^2 - \sigma_1^2$なので、グラム行列1つから全候補を評価できる。残差が全体の$10^{-6}$未満のときは桁落ちするため、SVDで評価する。
 
 ---
 
@@ -194,16 +214,13 @@ c = √(A + √(A² - 4β × σ_noise⁴)) / (√2 × σ₁)
 σ₁が閾値 (1+√β) × σ_noise 以下なら信号がノイズに埋もれているとみなしてc=1（縮小しない）。
 
 ---
-FLAIRでの「One SVD」原則
+特異値の受け渡し
 
-BICのためにSVDはすでに1回やっています。OptShrinkはその同じSVD結果を使い回すので追加のSVD計算ゼロ。これが「One SVD」原則です。
+位置シフトの選択は、選んだシフトでの特異値も返す。OptShrinkはその特異値を使う。
 
 ```rust
-# _select_period がSVD結果を返す
-P, secondary, period, cal, svd_s, nc_svd = _select_period(y, n, freq)
-
-# OptShrinkはsvd_sを使い回す（再計算なし）
-L = L * _optshrink_factor(svd_s, P, nc_svd)
+let (y_shift, svd_s) = select_shift(&y, big_p);
+let shrink = optshrink_factor(&svd_s, big_p, n_complete);
 ```
 
 ## 3. box cox 変換
@@ -286,8 +303,6 @@ FLAIRはSVDを1回やれば全αのGCV誤差が閉形式で計算できるとい
 // αごとのGCV誤差をsoftmax重みに変換して平均
 let w = softmax(-(gcv - gcv_min) / gcv_min);
 beta = Σ w[i] × beta_alpha[i]
-
-**注意**：「One SVD」という言葉はOptShrinkの文脈でも使われる（BICのSVDをOptShrinkが使い回す原則）。混同に注意。OptShrinkについては該当セクションを参照。
 
 ## 5. LSR1差分ターゲット（ランダムウォーク事前分布）
 
@@ -464,21 +479,11 @@ R[phase][period] = (実際 - 典型) / 典型
 という不自然なシナリオが混入します。
 
 ---
-James-Steinバイアス補正（0.6.0追加）
+残差の中心化
 
-残差行列Rの各位相の平均（phase_mean）は、本来ゼロに近いはずです。Shapeが正確に推定できていれば残差の平均はゼロになるはずなので。
+残差行列Rの各位相の平均(phase_mean)は、直近50周期の平均Shapeと固定したShapeの差を表す。残すと、選んだKとは別のShapeがノイズの層から予測に混ざるため、位相ごとに平均を全て引く。
 
-でも実際にはサンプリングノイズでゼロからズレます。このズレを無条件に信用するのは良くない。
-
-James-Steinの posterior-mean 縮小：
-
-補正後の残差 = R - phase_mean × noise_fraction
-
-noise_fraction = se² / (phase_mean² + se²)
-
-- `se`（標準誤差）= 各位相の残差の標準偏差 / √K（K = `_PHASE_NOISE_K` = 50）
-- phase_mean が se より十分大きい → noise_fractionが小さい → ほぼ補正しない（信号として信頼）
-- phase_mean が se と同程度 → noise_fractionが大きい → ゼロに引き寄せる（ノイズとみなす）
+補正後の残差 = R - phase_mean
 
 ---
 ホライズン適応デフレーション（0.6.0追加）
@@ -534,6 +539,11 @@ $\hat{y}_h = y_n$（最後の観測値をそのまま使用）、分散は直近
 
 ---
 
+予測サンプルは次の範囲にクリップする。
+
+- 上限: 直近の最大値 + 直近のレンジ
+- 下限: 非負の系列は0、負の値を含む系列は「直近の最小値 - 直近のレンジ」と全体の最小値の小さい方
+
 **整数スナップ**は全3ブランチで統一適用（整数値系列の場合 $\tilde{Y} \leftarrow \text{round}(\tilde{Y})$）。
 
 ## データフロー
@@ -546,21 +556,23 @@ n_samples: usize
 seed:     u64
   │
   ▼
-[前処理(preprocess)]
+[欠損補間(interp_nan)]
 y:       Vec<f64>
-y_shift: f64
   │
   ▼
 [周期選択(select_period)]
 p:         usize
-secondary: Option<usize>
-svd_s:     Vec<f64>
-nc_svd:    usize
+secondary: Vec<usize>
+  │
+  ▼
+[位置シフト選択(select_shift)]
+y_shift: f64
+svd_s:   Vec<f64>
   │
   ├──────────────────────────────┐
   ▼                              │
-[行列折り畳み(reshape_matrix)]     │  svd_s, nc_svd は
-mat: Vec<Vec<f64>>  // P × n_c   │  select_period から直接渡す
+[行列折り畳み(reshape_matrix)]     │  svd_s は
+mat: Vec<Vec<f64>>  // P × n_c   │  select_shift から直接渡す
   │                              │
   ├─────────────┐                │
   ▼             ▼                │
@@ -660,7 +672,7 @@ samples: Vec<Vec<f64>>  // n_samples × horizon  ← 最終出力
 |--------|----------------|--------|------|
 | y | observed values | 観測値 | 入力の時系列データそのもの |
 | y_raw | raw observations | 生観測値 | 前処理前のデータ |
-| y_shift | location shift | ポジティブシフト量 | 全値を正にするために足す定数 |
+| y_shift | location shift | 位置シフト量 | 全値を正にし、行列をrank-1に近づけるために足す値 |
 | y_n | last observation | 最終観測値 | Branch 3で予測値として使う |
 | mat | reshaped matrix | 折り畳み行列 | y を P × n_c に整形した行列。行=位相、列=周期 |
 | L | Level | レベル | 各周期の合計値の時系列。「大局的な水準」 |
@@ -670,11 +682,11 @@ samples: Vec<Vec<f64>>  // n_samples × horizon  ← 最終出力
 | L_hat / L̂ | predicted Level | レベル予測値 | Ridgeが予測した将来のLevel |
 | L_paths | Level sample paths | レベル・サンプルパス | n_samples × m の行列。200通りのLevel将来シナリオ |
 | S | Shape | シェイプ | 1周期内の配分パターン。長さPのベクトル。全要素の和=1 |
-| S_forecast | forecast Shape | 予測用シェイプ | 将来予測に適用するfrozen shape（直近K=2周期の平均） |
+| S_forecast | forecast Shape | 予測用シェイプ | 将来予測に適用するfrozen shape（直近K周期の平均） |
 | S_hist | historical Shape | 過去シェイプ | フェーズノイズ計算用の過去Shape履歴 |
 | R | residual matrix | 残差行列 | R[位相][周期] = (実際 − 典型) / 典型。「シェイプからのズレ」の記録 |
 | loo_resid | LOO residuals | LOO残差 | LWCP正規化済みの一個抜き交差検証残差 |
-| svd_s | singular values | 特異値ベクトル | BICのSVDで計算した特異値列。OptShrinkで使い回す |
+| svd_s | singular values | 特異値ベクトル | 位置シフト後の折り畳み行列の特異値列。OptShrinkで使う |
 
 ---
 
@@ -728,7 +740,7 @@ samples: Vec<Vec<f64>>  // n_samples × horizon  ← 最終出力
 | `_MIN_POSITIVE_FOR_BC` | 10 | Box-Cox変換を適用するのに必要な正値観測数の最小値。未満ならλ=1（変換なし） |
 | `_BC_EXP_CLIP` | 30 | 逆Box-Cox変換の指数のクリップ上限。極端な値でのオーバーフロー防止 |
 | `_PHASE_NOISE_K` | 50 | フェーズノイズ計算に使う直近周期数のウィンドウ幅 |
-| `_SHAPE_K` (K=2) | 2 | frozen shape計算に使う直近周期数 |
+| `_SHAPE_K` | 2 | 使える周期が3未満のとき、frozen shape計算に使う直近周期数 |
 | `_N_ALPHAS` | 25 | Soft-Average GCVで試すα候補の数（10⁻⁴〜10⁴の対数等間隔） |
 
 ---

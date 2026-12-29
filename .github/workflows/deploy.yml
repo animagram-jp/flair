@@ -1,4 +1,4 @@
-name: "Deploy"
+name: "deploy"
 
 on:
     push:
@@ -8,14 +8,12 @@ on:
             crates:
                 description: "publish to crates.io"
                 type: boolean
-                default: false
 
 permissions:
     contents: read
 
 concurrency:
     group: "deploy"
-    cancel-in-progress: false
 
 jobs:
     reuse:
@@ -88,15 +86,14 @@ jobs:
                   done
                   test -z "$code$dependency"
 
-    deploy-crates:
+    deploy_crates:
         needs: [reuse, test, alert]
         if: github.event_name == 'push' || inputs.crates
         runs-on: ubuntu-latest
         permissions:
             contents: read
             id-token: write
-        environment:
-            name: "crates-io"
+        environment: "crates-io"
         steps:
             - name: "git checkout"
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
